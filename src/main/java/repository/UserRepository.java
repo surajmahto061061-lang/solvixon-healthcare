@@ -1,0 +1,21 @@
+package repository;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import entity.User;
+import enums.Role;
+
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface UserRepository extends JpaRepository<User, Long> {
+    Optional<User> findByEmail(String email);
+    boolean existsByEmail(String email);
+    List<User> findByRole(Role role);
+    List<User> findByRoleAndActive(Role role, boolean active);
+
+    // Guest booking ke liye — phone number se existing patient dhoondo
+    Optional<User> findFirstByPhoneAndRoleOrderByIdDesc(String phone, Role role);
+}
