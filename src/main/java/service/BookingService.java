@@ -44,7 +44,6 @@ import repository.DoctorSlotRepository;
 import repository.UserRepository;
 
 @Service
-@Transactional
 @RequiredArgsConstructor
 public class BookingService {
 

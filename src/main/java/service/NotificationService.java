@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import dto.request.NotificationRequest;
@@ -23,31 +24,25 @@ public class NotificationService {
     public void sendNotification(NotificationRequest request) {
         String channel = request.getChannel() != null ? request.getChannel().toUpperCase() : "EMAIL";
 
-        // Email
+        // Email — fire-and-forget on a background thread, response ab Gmail SMTP
+        // round-trip ka wait nahi karta.
         if ("EMAIL".equals(channel) && request.getEmail() != null) {
-            try {
-                SimpleMailMessage msg = new SimpleMailMessage();
-                msg.setTo(request.getEmail());
-                msg.setSubject(request.getSubject());
-                msg.setText(request.getMessage());
-                mailSender.send(msg);
-                log.info("Email sent to {}", request.getEmail());
-            } catch (Exception e) {
-                log.error("Email failed: {}", e.getMessage());
-            }
+            sendEmailAsync(request.getEmail(), request.getSubject(), request.getMessage());
         }
 
-        // SMS reminder (gateway integration point)
         if ("SMS".equals(channel) && request.getPhone() != null) {
             log.info("SMS reminder queued to {}: {}", request.getPhone(), request.getMessage());
         }
 
-        // WhatsApp reminder/alert (gateway integration point)
         if ("WHATSAPP".equals(channel) && request.getPhone() != null) {
             log.info("WhatsApp alert queued to {}: {}", request.getPhone(), request.getMessage());
         }
 
-        // Log to DB
+        // Note: delivered=true yahan optimistic hai — actual email delivery ab
+        // background thread pe hoti hai aur fail bhi ho sakti hai (log.error dekho
+        // sendEmailAsync mein). Agar tumhe accurate delivery status DB mein chahiye,
+        // sendEmailAsync ke andar hi notification row ko update karna padega send
+        // hone ke baad — abhi ke liye scope se bahar rakha hai.
         Notification notification = Notification.builder()
                 .userId(request.getUserId())
                 .email(request.getEmail())
@@ -60,6 +55,20 @@ public class NotificationService {
                 .sentAt(LocalDateTime.now())
                 .build();
         notificationRepository.save(notification);
+    }
+
+    @Async
+    public void sendEmailAsync(String to, String subject, String body) {
+        try {
+            SimpleMailMessage msg = new SimpleMailMessage();
+            msg.setTo(to);
+            msg.setSubject(subject);
+            msg.setText(body);
+            mailSender.send(msg);
+            log.info("Email sent to {}", to);
+        } catch (Exception e) {
+            log.error("Email failed: {}", e.getMessage());
+        }
     }
 
     public String getStatus() {

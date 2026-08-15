@@ -22,9 +22,12 @@ public class Doctor {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @OneToOne
+    @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
+
+    @OneToOne(mappedBy = "doctor", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    private BankDetails bankDetails;
 
     private String specialization;
     private String qualification;
@@ -53,8 +56,6 @@ public class Doctor {
     @Builder.Default
     private List<Clinic> clinics = new ArrayList<>();
 
-    @OneToOne(mappedBy = "doctor", cascade = CascadeType.ALL)
-    private BankDetails bankDetails;
 
     @CreationTimestamp
     private LocalDateTime createdAt;
