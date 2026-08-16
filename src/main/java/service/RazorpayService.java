@@ -16,6 +16,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class RazorpayService {
@@ -29,343 +34,1297 @@ public class RazorpayService {
     @Value("${razorpay.webhook-secret:}")
     private String webhookSecret;
 
-    // Platform charge — 1% of doctor fee (minimum ₹2)
+    // =========================================================
+    // PLATFORM FEE
+    // =========================================================
+
+    // Platform charge = 1% of doctor fee
     private static final double PLATFORM_FEE_PERCENT = 1.0;
+
+    // Minimum platform fee = ₹2
     private static final double MINIMUM_PLATFORM_FEE = 2.0;
-    private static final String ROUTE_BASE_URL = "https://api.razorpay.com/v2/accounts";
-    // Without these, a slow/unresponsive Razorpay call can hang forever — and since these
-    // calls run inside @Transactional methods, that also holds the DB transaction (and
-    // any row locks on bank_details/doctors) open indefinitely, blocking unrelated
-    // requests like appointment booking that need to read the same rows.
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
+
+    // Razorpay Route API
+    private static final String ROUTE_BASE_URL =
+            "https://api.razorpay.com/v2/accounts";
+
+    // =========================================================
+    // TIMEOUT CONFIGURATION
+    // =========================================================
+
+    private static final Duration CONNECT_TIMEOUT =
+            Duration.ofSeconds(10);
+
+    private static final Duration REQUEST_TIMEOUT =
+            Duration.ofSeconds(15);
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
             .build();
 
-    public String getKeyId() { return keyId; }
+    // =========================================================
+    // BASIC METHODS
+    // =========================================================
 
-    public double calculatePlatformFee(double doctorFee) {
-        double fee = doctorFee * PLATFORM_FEE_PERCENT / 100.0;
-        return Math.ceil(Math.max(fee, MINIMUM_PLATFORM_FEE)); // round up to nearest rupee
+    public String getKeyId() {
+        return keyId;
     }
 
+    /**
+     * Calculate platform fee.
+     *
+     * Doctor fee = ₹400
+     * 1% = ₹4
+     * Platform fee = ₹4
+     */
+    public double calculatePlatformFee(double doctorFee) {
+
+        if (doctorFee <= 0) {
+            throw new BadRequestException(
+                    "Doctor fee 0 se greater hona chahiye"
+            );
+        }
+
+        double fee =
+                doctorFee * PLATFORM_FEE_PERCENT / 100.0;
+
+        return Math.ceil(
+                Math.max(fee, MINIMUM_PLATFORM_FEE)
+        );
+    }
+
+    /**
+     * Doctor fee + platform fee
+     */
     public double calculateTotalAmount(double doctorFee) {
+
+        if (doctorFee <= 0) {
+            throw new BadRequestException(
+                    "Doctor fee 0 se greater hona chahiye"
+            );
+        }
+
         return doctorFee + calculatePlatformFee(doctorFee);
     }
 
-    // totalAmount already includes platform fee. If doctorRazorpayAccountId is non-null
-    // (i.e. the doctor's KYC/Route linked account is ACTIVATED), a `transfers` line is
-    // attached so Razorpay auto-splits doctorShareInRupees to the doctor's linked account
-    // at settlement — the platform automatically keeps (totalAmount - doctorShare).
-    // `notes` (optional) is stored server-side by Razorpay against the order and can be
-    // read back later via fetchOrder() — used by the guest "pay-first" flow to tamper-
-    // proof the slotId/patient details (never trust those fields again from the client
-    // at verify time; re-read them from Razorpay's own copy of the order).
-    public JSONObject createOrder(double totalAmountInRupees, String receipt,
-                                   String doctorRazorpayAccountId, Double doctorShareInRupees,
-                                   JSONObject notes) {
-        try {
-            RazorpayClient client = new RazorpayClient(keyId, keySecret);
-            JSONObject orderRequest = new JSONObject();
-            orderRequest.put("amount", Math.round(totalAmountInRupees * 100)); // paise
-            orderRequest.put("currency", "INR");
-            orderRequest.put("receipt", receipt);
-            orderRequest.put("payment_capture", 1);
-            if (notes != null) {
-                orderRequest.put("notes", notes);
-            }
-
-            if (doctorRazorpayAccountId != null && doctorShareInRupees != null && doctorShareInRupees > 0) {
-                JSONObject transfer = new JSONObject();
-                transfer.put("account", doctorRazorpayAccountId);
-                transfer.put("amount", Math.round(doctorShareInRupees * 100)); // paise
-                transfer.put("currency", "INR");
-                transfer.put("on_hold", false);
-                JSONArray transfers = new JSONArray();
-                transfers.put(transfer);
-                orderRequest.put("transfers", transfers);
-            }
-
-            com.razorpay.Order order = client.orders.create(orderRequest);
-            return new JSONObject(order.toString());
-        } catch (RazorpayException e) {
-            throw new BadRequestException("Razorpay order create nahi ho paaya: " + e.getMessage());
-        }
-    }
-
-    public JSONObject createOrder(double totalAmountInRupees, String receipt,
-                                   String doctorRazorpayAccountId, Double doctorShareInRupees) {
-        return createOrder(totalAmountInRupees, receipt, doctorRazorpayAccountId, doctorShareInRupees, null);
-    }
-
-    // Backward-compatible overload — no split (used for ambulance bookings etc. where
-    // there's no doctor payee).
-    public JSONObject createOrder(double totalAmountInRupees, String receipt) {
-        return createOrder(totalAmountInRupees, receipt, null, null, null);
-    }
-
-    /** Fetch an order back from Razorpay — used to read its authoritative `notes`. */
-    public JSONObject fetchOrder(String orderId) {
-        try {
-            RazorpayClient client = new RazorpayClient(keyId, keySecret);
-            com.razorpay.Order order = client.orders.fetch(orderId);
-            return new JSONObject(order.toString());
-        } catch (RazorpayException e) {
-            throw new BadRequestException("Razorpay order fetch nahi ho paaya: " + e.getMessage());
-        }
-    }
+    // =========================================================
+    // CREATE RAZORPAY ORDER
+    // =========================================================
 
     /**
-     * Refund a captured payment — used when a guest's payment succeeds but their slot
-     * was taken by someone else in the meantime (lost the race between order-create and
-     * verify). Refunds the full amount so the patient isn't charged for nothing.
+     * Creates Razorpay order.
+     *
+     * Example:
+     *
+     * Doctor fee = ₹400
+     * Platform fee = ₹4
+     * Patient pays = ₹404
+     *
+     * Doctor transfer = ₹400
+     * Platform keeps = ₹4
+     *
+     * IMPORTANT:
+     * Razorpay amount is always sent in paise.
+     *
+     * ₹404 = 40400 paise
      */
-    public void refundPayment(String paymentId, long amountInPaise) {
+    public JSONObject createOrder(
+            double totalAmountInRupees,
+            String receipt,
+            String doctorRazorpayAccountId,
+            Double doctorShareInRupees,
+            JSONObject notes) {
+
+        // -----------------------------------------------------
+        // BASIC VALIDATION
+        // -----------------------------------------------------
+
+        if (totalAmountInRupees <= 0) {
+            throw new BadRequestException(
+                    "Total amount 0 se greater hona chahiye"
+            );
+        }
+
+        if (receipt == null || receipt.isBlank()) {
+            throw new BadRequestException(
+                    "Razorpay receipt required hai"
+            );
+        }
+
+        // -----------------------------------------------------
+        // CONVERT RUPEES -> PAISE
+        // -----------------------------------------------------
+
+        long totalAmountPaise =
+                Math.round(totalAmountInRupees * 100);
+
+        // -----------------------------------------------------
+        // CREATE ORDER REQUEST
+        // -----------------------------------------------------
+
+        JSONObject orderRequest = new JSONObject();
+
+        orderRequest.put(
+                "amount",
+                totalAmountPaise
+        );
+
+        orderRequest.put(
+                "currency",
+                "INR"
+        );
+
+        orderRequest.put(
+                "receipt",
+                receipt
+        );
+
+        orderRequest.put(
+                "payment_capture",
+                1
+        );
+
+        // -----------------------------------------------------
+        // NOTES
+        // -----------------------------------------------------
+
+        if (notes != null) {
+            orderRequest.put(
+                    "notes",
+                    notes
+            );
+        }
+
+        // -----------------------------------------------------
+        // RAZORPAY ROUTE TRANSFER
+        // -----------------------------------------------------
+
+        if (doctorRazorpayAccountId != null
+                && !doctorRazorpayAccountId.isBlank()
+                && doctorShareInRupees != null
+                && doctorShareInRupees > 0) {
+
+            long doctorSharePaise =
+                    Math.round(
+                            doctorShareInRupees * 100
+                    );
+
+            // -------------------------------------------------
+            // SAFETY CHECK
+            // Doctor share cannot be greater than
+            // patient's total payment.
+            // -------------------------------------------------
+
+            if (doctorSharePaise > totalAmountPaise) {
+
+                throw new BadRequestException(
+                        "Doctor share total payment se zyada nahi ho sakta"
+                );
+            }
+
+            JSONObject transfer =
+                    new JSONObject();
+
+            transfer.put(
+                    "account",
+                    doctorRazorpayAccountId
+            );
+
+            transfer.put(
+                    "amount",
+                    doctorSharePaise
+            );
+
+            transfer.put(
+                    "currency",
+                    "INR"
+            );
+
+            transfer.put(
+                    "on_hold",
+                    false
+            );
+
+            JSONArray transfers =
+                    new JSONArray();
+
+            transfers.put(transfer);
+
+            orderRequest.put(
+                    "transfers",
+                    transfers
+            );
+        }
+
+        // -----------------------------------------------------
+        // RAZORPAY API CALL WITH HARD TIMEOUT
+        // -----------------------------------------------------
+
+        return callWithTimeout(() -> {
+
+            RazorpayClient client =
+                    new RazorpayClient(
+                            keyId,
+                            keySecret
+                    );
+
+            com.razorpay.Order order =
+                    client.orders.create(
+                            orderRequest
+                    );
+
+            return new JSONObject(
+                    order.toString()
+            );
+
+        }, "Razorpay order create");
+    }
+
+    // =========================================================
+    // CREATE ORDER - WITH ROUTE
+    // =========================================================
+
+    public JSONObject createOrder(
+            double totalAmountInRupees,
+            String receipt,
+            String doctorRazorpayAccountId,
+            Double doctorShareInRupees) {
+
+        return createOrder(
+                totalAmountInRupees,
+                receipt,
+                doctorRazorpayAccountId,
+                doctorShareInRupees,
+                null
+        );
+    }
+
+    // =========================================================
+    // CREATE ORDER - WITHOUT ROUTE
+    // =========================================================
+
+    /**
+     * Used when there is no doctor payee.
+     *
+     * Example:
+     * Ambulance booking
+     * Other platform payments
+     */
+    public JSONObject createOrder(
+            double totalAmountInRupees,
+            String receipt) {
+
+        return createOrder(
+                totalAmountInRupees,
+                receipt,
+                null,
+                null,
+                null
+        );
+    }
+
+    // =========================================================
+    // FETCH ORDER
+    // =========================================================
+
+    /**
+     * Fetch order directly from Razorpay.
+     *
+     * Used to read authoritative Razorpay order notes.
+     */
+    public JSONObject fetchOrder(
+            String orderId) {
+
+        if (orderId == null || orderId.isBlank()) {
+            throw new BadRequestException(
+                    "Razorpay orderId required hai"
+            );
+        }
+
+        return callWithTimeout(() -> {
+
+            RazorpayClient client =
+                    new RazorpayClient(
+                            keyId,
+                            keySecret
+                    );
+
+            com.razorpay.Order order =
+                    client.orders.fetch(
+                            orderId
+                    );
+
+            return new JSONObject(
+                    order.toString()
+            );
+
+        }, "Razorpay order fetch");
+    }
+
+    // =========================================================
+    // REFUND PAYMENT
+    // =========================================================
+
+    /**
+     * Refund captured payment.
+     *
+     * Example:
+     *
+     * Patient payment successful
+     * BUT appointment slot kisi aur ne le liya
+     *
+     * -> Full payment refund
+     */
+    public void refundPayment(
+            String paymentId,
+            long amountInPaise) {
+
+        if (paymentId == null || paymentId.isBlank()) {
+            throw new BadRequestException(
+                    "Payment ID required hai"
+            );
+        }
+
+        if (amountInPaise <= 0) {
+            throw new BadRequestException(
+                    "Refund amount invalid hai"
+            );
+        }
+
         try {
-            RazorpayClient client = new RazorpayClient(keyId, keySecret);
-            JSONObject body = new JSONObject();
-            body.put("amount", amountInPaise);
-            client.payments.refund(paymentId, body);
-        } catch (RazorpayException e) {
-            // Don't let a refund failure mask the original conflict error — but this
-            // absolutely needs manual follow-up, hence ERROR-level intent via exception.
-            throw new BadRequestException("Slot ab available nahi hai AND automatic refund fail ho gaya — "
-                    + "support ko turant contact karein. (paymentId: " + paymentId + ")");
+
+            callWithTimeout(() -> {
+
+                RazorpayClient client =
+                        new RazorpayClient(
+                                keyId,
+                                keySecret
+                        );
+
+                JSONObject body =
+                        new JSONObject();
+
+                body.put(
+                        "amount",
+                        amountInPaise
+                );
+
+                client.payments.refund(
+                        paymentId,
+                        body
+                );
+
+                return null;
+
+            }, "Razorpay refund");
+
+        } catch (BadRequestException e) {
+
+            throw new BadRequestException(
+                    "Slot ab available nahi hai AND "
+                    + "automatic refund fail ho gaya — "
+                    + "support ko turant contact karein. "
+                    + "(paymentId: "
+                    + paymentId
+                    + ", reason: "
+                    + e.getMessage()
+                    + ")"
+            );
         }
     }
 
-    public boolean verifyPaymentSignature(String orderId, String paymentId, String signature) {
+    // =========================================================
+    // VERIFY PAYMENT SIGNATURE
+    // =========================================================
+
+    public boolean verifyPaymentSignature(
+            String orderId,
+            String paymentId,
+            String signature) {
+
+        if (orderId == null
+                || paymentId == null
+                || signature == null) {
+
+            return false;
+        }
+
         try {
-            JSONObject options = new JSONObject();
-            options.put("razorpay_order_id", orderId);
-            options.put("razorpay_payment_id", paymentId);
-            options.put("razorpay_signature", signature);
-            return Utils.verifyPaymentSignature(options, keySecret);
+
+            JSONObject options =
+                    new JSONObject();
+
+            options.put(
+                    "razorpay_order_id",
+                    orderId
+            );
+
+            options.put(
+                    "razorpay_payment_id",
+                    paymentId
+            );
+
+            options.put(
+                    "razorpay_signature",
+                    signature
+            );
+
+            return Utils.verifyPaymentSignature(
+                    options,
+                    keySecret
+            );
+
         } catch (RazorpayException e) {
+
             return false;
         }
     }
 
-    public boolean verifyWebhookSignature(String payload, String signatureHeader) {
+    // =========================================================
+    // VERIFY WEBHOOK SIGNATURE
+    // =========================================================
+
+    public boolean verifyWebhookSignature(
+            String payload,
+            String signatureHeader) {
+
+        if (payload == null
+                || signatureHeader == null
+                || webhookSecret == null
+                || webhookSecret.isBlank()) {
+
+            return false;
+        }
+
         try {
-            return Utils.verifyWebhookSignature(payload, signatureHeader, webhookSecret);
+
+            return Utils.verifyWebhookSignature(
+                    payload,
+                    signatureHeader,
+                    webhookSecret
+            );
+
         } catch (RazorpayException e) {
+
             return false;
         }
     }
 
-    // ══════════════════════════════════════════════════════════════════════════
-    // Razorpay Route — doctor bank KYC (linked accounts)
-    // NOTE: Route has to be enabled for your Razorpay account first (Razorpay approval
-    // required — it's not on by default for new accounts). These calls use plain REST
-    // since Route's Account APIs (v2) aren't wrapped by the razorpay-java SDK.
-    // ══════════════════════════════════════════════════════════════════════════
+    // =========================================================
+    // RAZORPAY ROUTE
+    // DOCTOR BANK KYC / LINKED ACCOUNT
+    // =========================================================
 
     /**
-     * Step 1 of doctor bank KYC: create a Razorpay linked (sub-merchant) account for the
-     * doctor. Returns Razorpay's raw JSON response (contains "id" = the linked account id,
-     * and "status": "created" | "under_review" | "needs_clarification" | "activated" | "rejected").
-     * Simplified: no PAN/stakeholder, no address — real-world testing showed individual
-     * accounts activate purely off bank-account verification (penny-drop) via Step 3.
+     * Step 1:
+     *
+     * Create Razorpay linked account for doctor.
      */
-    public JSONObject createLinkedAccount(String email, String phone, String legalName, String contactName) {
-        JSONObject body = new JSONObject();
-        body.put("email", email);
-        body.put("phone", phone);
-        body.put("type", "route");
-        body.put("reference_id", "doc_" + System.currentTimeMillis());
-        body.put("legal_business_name", legalName);
-        body.put("business_type", "individual"); // doctors onboard as individual practitioners
-        // FIX: Razorpay "contact_name" sirf alphabets + spaces allow karta hai —
-        // doctor ka registered name (jaise "Dr. Rajan Kumar" ya kisi number/special
-        // char wale naam) reject ho jaata tha ("may only contain alphabets and
-        // spaces"). Ab sanitize karke bhejte hai taaki koi bhi naam crash na kare.
-        body.put("contact_name", sanitizeNameForRazorpay(contactName));
+    public JSONObject createLinkedAccount(
+            String email,
+            String phone,
+            String legalName,
+            String contactName) {
 
-        JSONObject profile = new JSONObject();
-        profile.put("category", "healthcare");
-        profile.put("subcategory", "clinic");
+        if (email == null || email.isBlank()) {
+            throw new BadRequestException(
+                    "Doctor email required hai"
+            );
+        }
 
-        // FIX: Razorpay Route account create ke liye address REQUIRED hai (API
-        // reject karta hai "The addresses field is required" isske bina) — ye
-        // pehle tha, kisi edit ke dauraan accidentally hat gaya tha. Ye sirf
-        // API validation ke liye dummy address hai — actual KYC verification
-        // bank account se hoti hai (penny-drop), is address se nahi.
-        JSONObject address = new JSONObject();
-        address.put("street1", "India");
-        address.put("street2", "India");
-        address.put("city", "Delhi");
-        address.put("state", "Delhi");
-        address.put("postal_code", "110001");
-        address.put("country", "IN");
-        JSONObject addresses = new JSONObject();
-        addresses.put("registered", address);
-        profile.put("addresses", addresses);
+        if (phone == null || phone.isBlank()) {
+            throw new BadRequestException(
+                    "Doctor phone required hai"
+            );
+        }
 
-        body.put("profile", profile);
+        JSONObject body =
+                new JSONObject();
 
-        return postRoute(ROUTE_BASE_URL, body);
+        body.put(
+                "email",
+                email
+        );
+
+        body.put(
+                "phone",
+                phone
+        );
+
+        body.put(
+                "type",
+                "route"
+        );
+
+        body.put(
+                "reference_id",
+                "doc_" + System.currentTimeMillis()
+        );
+
+        body.put(
+                "legal_business_name",
+                legalName
+        );
+
+        body.put(
+                "business_type",
+                "individual"
+        );
+
+        body.put(
+                "contact_name",
+                sanitizeNameForRazorpay(
+                        contactName
+                )
+        );
+
+        // -----------------------------------------------------
+        // PROFILE
+        // -----------------------------------------------------
+
+        JSONObject profile =
+                new JSONObject();
+
+        profile.put(
+                "category",
+                "healthcare"
+        );
+
+        profile.put(
+                "subcategory",
+                "clinic"
+        );
+
+        // -----------------------------------------------------
+        // REGISTERED ADDRESS
+        // -----------------------------------------------------
+
+        JSONObject address =
+                new JSONObject();
+
+        address.put(
+                "street1",
+                "India"
+        );
+
+        address.put(
+                "street2",
+                "India"
+        );
+
+        address.put(
+                "city",
+                "Delhi"
+        );
+
+        address.put(
+                "state",
+                "Delhi"
+        );
+
+        address.put(
+                "postal_code",
+                "110001"
+        );
+
+        address.put(
+                "country",
+                "IN"
+        );
+
+        JSONObject addresses =
+                new JSONObject();
+
+        addresses.put(
+                "registered",
+                address
+        );
+
+        profile.put(
+                "addresses",
+                addresses
+        );
+
+        body.put(
+                "profile",
+                profile
+        );
+
+        return postRoute(
+                ROUTE_BASE_URL,
+                body
+        );
     }
+
+    // =========================================================
+    // REQUEST ROUTE PRODUCT
+    // =========================================================
 
     /**
-     * Step 2 of doctor bank KYC: REQUEST the "route" product on the linked account.
-     * Per Razorpay's actual documented schema, this call takes ONLY product_name +
-     * tnc_accepted — settlement/bank details are NOT accepted here (sending them causes
-     * "configuration is/are not required and should not be sent"). It returns a product
-     * id (e.g. acc_prd_...) which is what you use for Step 3 below.
+     * Step 2:
+     *
+     * Request Route product for linked account.
      */
-    public JSONObject requestRouteProduct(String accountId) {
-        JSONObject body = new JSONObject();
-        body.put("product_name", "route");
-        body.put("tnc_accepted", true);
-        return postRoute(ROUTE_BASE_URL + "/" + accountId + "/products", body);
+    public JSONObject requestRouteProduct(
+            String accountId) {
+
+        if (accountId == null
+                || accountId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Razorpay accountId required hai"
+            );
+        }
+
+        JSONObject body =
+                new JSONObject();
+
+        body.put(
+                "product_name",
+                "route"
+        );
+
+        body.put(
+                "tnc_accepted",
+                true
+        );
+
+        return postRoute(
+                ROUTE_BASE_URL
+                        + "/"
+                        + accountId
+                        + "/products",
+                body
+        );
     }
+
+    // =========================================================
+    // UPDATE ROUTE PRODUCT CONFIGURATION
+    // =========================================================
 
     /**
-     * Step 3 of doctor bank KYC: PATCH the product configuration with the actual
-     * settlement bank account. This is the call that Razorpay's own "Complete Activation
-     * Form" (Bank Account Details step) ultimately performs — IFSC, account number and
-     * beneficiary name go here, not in Step 2. Safe to call again if the doctor updates
-     * their bank details later (it's an update, not a one-time request).
+     * Step 3:
+     *
+     * Add doctor's bank account.
      */
-    public JSONObject updateRouteProductConfiguration(String accountId, String productId,
-                                                        String accountNumber, String ifscCode,
-                                                        String beneficiaryName) {
-        JSONObject settlements = new JSONObject();
-        settlements.put("account_number", accountNumber);
-        settlements.put("ifsc_code", ifscCode);
-        settlements.put("beneficiary_name", beneficiaryName);
+    public JSONObject updateRouteProductConfiguration(
+            String accountId,
+            String productId,
+            String accountNumber,
+            String ifscCode,
+            String beneficiaryName) {
 
-        JSONObject body = new JSONObject();
-        body.put("settlements", settlements);
-        body.put("tnc_accepted", true);
+        if (accountId == null
+                || accountId.isBlank()) {
 
-        return patchRoute(ROUTE_BASE_URL + "/" + accountId + "/products/" + productId, body);
+            throw new BadRequestException(
+                    "Account ID required hai"
+            );
+        }
+
+        if (productId == null
+                || productId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Product ID required hai"
+            );
+        }
+
+        JSONObject settlements =
+                new JSONObject();
+
+        settlements.put(
+                "account_number",
+                accountNumber
+        );
+
+        settlements.put(
+                "ifsc_code",
+                ifscCode
+        );
+
+        settlements.put(
+                "beneficiary_name",
+                beneficiaryName
+        );
+
+        JSONObject body =
+                new JSONObject();
+
+        body.put(
+                "settlements",
+                settlements
+        );
+
+        body.put(
+                "tnc_accepted",
+                true
+        );
+
+        return patchRoute(
+                ROUTE_BASE_URL
+                        + "/"
+                        + accountId
+                        + "/products/"
+                        + productId,
+                body
+        );
     }
 
-    /** Poll Razorpay for the current KYC/activation status of a linked account. */
-    public JSONObject fetchAccountStatus(String accountId) {
+    // =========================================================
+    // FETCH ACCOUNT STATUS
+    // =========================================================
+
+    /**
+     * Fetch current Razorpay linked account status.
+     */
+    public JSONObject fetchAccountStatus(
+            String accountId) {
+
+        if (accountId == null
+                || accountId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Account ID required hai"
+            );
+        }
+
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            HttpRequest req = HttpRequest.newBuilder()
-                    .timeout(REQUEST_TIMEOUT)
-                    .uri(URI.create(ROUTE_BASE_URL + "/" + accountId))
-                    .header("Authorization", "Basic " + auth)
-                    .GET()
-                    .build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            String auth =
+                    Base64.getEncoder()
+                            .encodeToString(
+                                    (
+                                            keyId
+                                                    + ":"
+                                                    + keySecret
+                                    ).getBytes(
+                                            StandardCharsets.UTF_8
+                                    )
+                            );
+
+            HttpRequest req =
+                    HttpRequest.newBuilder()
+                            .timeout(
+                                    REQUEST_TIMEOUT
+                            )
+                            .uri(
+                                    URI.create(
+                                            ROUTE_BASE_URL
+                                                    + "/"
+                                                    + accountId
+                                    )
+                            )
+                            .header(
+                                    "Authorization",
+                                    "Basic " + auth
+                            )
+                            .GET()
+                            .build();
+
+            HttpResponse<String> res =
+                    http.send(
+                            req,
+                            HttpResponse.BodyHandlers.ofString()
+                    );
+
             if (res.statusCode() >= 400) {
-                throw new BadRequestException("Razorpay account status fetch fail: " + res.body());
+
+                throw new BadRequestException(
+                        "Razorpay account status fetch fail: "
+                                + res.body()
+                );
             }
-            return new JSONObject(res.body());
-        } catch (java.io.IOException | InterruptedException e) {
+
+            return new JSONObject(
+                    res.body()
+            );
+
+        } catch (java.io.IOException e) {
+
+            throw new BadRequestException(
+                    "Razorpay se connect nahi ho paaya: "
+                            + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
             Thread.currentThread().interrupt();
-            throw new BadRequestException("Razorpay se connect nahi ho paaya: " + e.getMessage());
+
+            throw new BadRequestException(
+                    "Razorpay account status request interrupted"
+            );
         }
     }
 
-    /** Fetch the current product configuration (includes latest requirements/status). */
-    public JSONObject fetchProductConfiguration(String accountId, String productId) {
+    // =========================================================
+    // FETCH PRODUCT CONFIGURATION
+    // =========================================================
+
+    public JSONObject fetchProductConfiguration(
+            String accountId,
+            String productId) {
+
+        if (accountId == null
+                || accountId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Account ID required hai"
+            );
+        }
+
+        if (productId == null
+                || productId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Product ID required hai"
+            );
+        }
+
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            HttpRequest req = HttpRequest.newBuilder()
-                    .timeout(REQUEST_TIMEOUT)
-                    .uri(URI.create(ROUTE_BASE_URL + "/" + accountId + "/products/" + productId))
-                    .header("Authorization", "Basic " + auth)
-                    .GET()
-                    .build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            String auth =
+                    Base64.getEncoder()
+                            .encodeToString(
+                                    (
+                                            keyId
+                                                    + ":"
+                                                    + keySecret
+                                    ).getBytes(
+                                            StandardCharsets.UTF_8
+                                    )
+                            );
+
+            HttpRequest req =
+                    HttpRequest.newBuilder()
+                            .timeout(
+                                    REQUEST_TIMEOUT
+                            )
+                            .uri(
+                                    URI.create(
+                                            ROUTE_BASE_URL
+                                                    + "/"
+                                                    + accountId
+                                                    + "/products/"
+                                                    + productId
+                                    )
+                            )
+                            .header(
+                                    "Authorization",
+                                    "Basic " + auth
+                            )
+                            .GET()
+                            .build();
+
+            HttpResponse<String> res =
+                    http.send(
+                            req,
+                            HttpResponse.BodyHandlers.ofString()
+                    );
+
             if (res.statusCode() >= 400) {
-                throw new BadRequestException("Razorpay product config fetch fail: " + res.body());
+
+                throw new BadRequestException(
+                        "Razorpay product config fetch fail: "
+                                + res.body()
+                );
             }
-            return new JSONObject(res.body());
-        } catch (java.io.IOException | InterruptedException e) {
+
+            return new JSONObject(
+                    res.body()
+            );
+
+        } catch (java.io.IOException e) {
+
+            throw new BadRequestException(
+                    "Razorpay se connect nahi ho paaya: "
+                            + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
             Thread.currentThread().interrupt();
-            throw new BadRequestException("Razorpay se connect nahi ho paaya: " + e.getMessage());
+
+            throw new BadRequestException(
+                    "Razorpay product request interrupted"
+            );
         }
     }
+
+    // =========================================================
+    // FETCH ACCOUNT PRODUCTS
+    // =========================================================
 
     /**
-     * Lists all products on a linked account — used as a recovery path when we know an
-     * account has a product (routeProductRequested=true) but lost track of its id
-     * locally (e.g. an interrupted request before the id was saved).
+     * Recovery path:
+     *
+     * If local DB has routeProductRequested = true
+     * but productId lost ho gaya, Razorpay se products
+     * dobara fetch kar sakte hain.
      */
-    public JSONObject fetchAccountProducts(String accountId) {
+    public JSONObject fetchAccountProducts(
+            String accountId) {
+
+        if (accountId == null
+                || accountId.isBlank()) {
+
+            throw new BadRequestException(
+                    "Account ID required hai"
+            );
+        }
+
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            HttpRequest req = HttpRequest.newBuilder()
-                    .timeout(REQUEST_TIMEOUT)
-                    .uri(URI.create(ROUTE_BASE_URL + "/" + accountId + "/products"))
-                    .header("Authorization", "Basic " + auth)
-                    .GET()
-                    .build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            String auth =
+                    Base64.getEncoder()
+                            .encodeToString(
+                                    (
+                                            keyId
+                                                    + ":"
+                                                    + keySecret
+                                    ).getBytes(
+                                            StandardCharsets.UTF_8
+                                    )
+                            );
+
+            HttpRequest req =
+                    HttpRequest.newBuilder()
+                            .timeout(
+                                    REQUEST_TIMEOUT
+                            )
+                            .uri(
+                                    URI.create(
+                                            ROUTE_BASE_URL
+                                                    + "/"
+                                                    + accountId
+                                                    + "/products"
+                                    )
+                            )
+                            .header(
+                                    "Authorization",
+                                    "Basic " + auth
+                            )
+                            .GET()
+                            .build();
+
+            HttpResponse<String> res =
+                    http.send(
+                            req,
+                            HttpResponse.BodyHandlers.ofString()
+                    );
+
             if (res.statusCode() >= 400) {
-                throw new BadRequestException("Razorpay products list fetch fail: " + res.body());
+
+                throw new BadRequestException(
+                        "Razorpay products list fetch fail: "
+                                + res.body()
+                );
             }
-            return new JSONObject(res.body());
-        } catch (java.io.IOException | InterruptedException e) {
+
+            return new JSONObject(
+                    res.body()
+            );
+
+        } catch (java.io.IOException e) {
+
+            throw new BadRequestException(
+                    "Razorpay se connect nahi ho paaya: "
+                            + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
             Thread.currentThread().interrupt();
-            throw new BadRequestException("Razorpay se connect nahi ho paaya: " + e.getMessage());
+
+            throw new BadRequestException(
+                    "Razorpay products request interrupted"
+            );
         }
     }
 
-    private JSONObject postRoute(String url, JSONObject body) {
+    // =========================================================
+    // POST ROUTE
+    // =========================================================
+
+    private JSONObject postRoute(
+            String url,
+            JSONObject body) {
+
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            HttpRequest req = HttpRequest.newBuilder()
-                    .timeout(REQUEST_TIMEOUT)
-                    .uri(URI.create(url))
-                    .header("Authorization", "Basic " + auth)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                    .build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            String auth =
+                    Base64.getEncoder()
+                            .encodeToString(
+                                    (
+                                            keyId
+                                                    + ":"
+                                                    + keySecret
+                                    ).getBytes(
+                                            StandardCharsets.UTF_8
+                                    )
+                            );
+
+            HttpRequest req =
+                    HttpRequest.newBuilder()
+                            .timeout(
+                                    REQUEST_TIMEOUT
+                            )
+                            .uri(
+                                    URI.create(url)
+                            )
+                            .header(
+                                    "Authorization",
+                                    "Basic " + auth
+                            )
+                            .header(
+                                    "Content-Type",
+                                    "application/json"
+                            )
+                            .POST(
+                                    HttpRequest.BodyPublishers
+                                            .ofString(
+                                                    body.toString()
+                                            )
+                            )
+                            .build();
+
+            HttpResponse<String> res =
+                    http.send(
+                            req,
+                            HttpResponse.BodyHandlers.ofString()
+                    );
+
             return parseRouteResponse(res);
-        } catch (java.io.IOException | InterruptedException e) {
+
+        } catch (java.io.IOException e) {
+
+            throw new BadRequestException(
+                    "Razorpay se connect nahi ho paaya: "
+                            + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
             Thread.currentThread().interrupt();
-            throw new BadRequestException("Razorpay se connect nahi ho paaya: " + e.getMessage());
+
+            throw new BadRequestException(
+                    "Razorpay Route request interrupted"
+            );
         }
     }
 
-    private JSONObject patchRoute(String url, JSONObject body) {
+    // =========================================================
+    // PATCH ROUTE
+    // =========================================================
+
+    private JSONObject patchRoute(
+            String url,
+            JSONObject body) {
+
         try {
-            String auth = Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
-            HttpRequest req = HttpRequest.newBuilder()
-                    .timeout(REQUEST_TIMEOUT)
-                    .uri(URI.create(url))
-                    .header("Authorization", "Basic " + auth)
-                    .header("Content-Type", "application/json")
-                    .method("PATCH", HttpRequest.BodyPublishers.ofString(body.toString()))
-                    .build();
-            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+
+            String auth =
+                    Base64.getEncoder()
+                            .encodeToString(
+                                    (
+                                            keyId
+                                                    + ":"
+                                                    + keySecret
+                                    ).getBytes(
+                                            StandardCharsets.UTF_8
+                                    )
+                            );
+
+            HttpRequest req =
+                    HttpRequest.newBuilder()
+                            .timeout(
+                                    REQUEST_TIMEOUT
+                            )
+                            .uri(
+                                    URI.create(url)
+                            )
+                            .header(
+                                    "Authorization",
+                                    "Basic " + auth
+                            )
+                            .header(
+                                    "Content-Type",
+                                    "application/json"
+                            )
+                            .method(
+                                    "PATCH",
+                                    HttpRequest.BodyPublishers
+                                            .ofString(
+                                                    body.toString()
+                                            )
+                            )
+                            .build();
+
+            HttpResponse<String> res =
+                    http.send(
+                            req,
+                            HttpResponse.BodyHandlers.ofString()
+                    );
+
             return parseRouteResponse(res);
-        } catch (java.io.IOException | InterruptedException e) {
+
+        } catch (java.io.IOException e) {
+
+            throw new BadRequestException(
+                    "Razorpay se connect nahi ho paaya: "
+                            + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
             Thread.currentThread().interrupt();
-            throw new BadRequestException("Razorpay se connect nahi ho paaya: " + e.getMessage());
+
+            throw new BadRequestException(
+                    "Razorpay Route PATCH request interrupted"
+            );
         }
     }
 
-    // Razorpay "contact_name" field sirf alphabets aur spaces allow karta hai —
-    // koi bhi aur character (jaise "Dr.", numbers, hyphens, apostrophes) reject
-    // ho jaata hai. Ye un sab characters ko hata deta hai, aur extra spaces
-    // clean kar deta hai (jaise "Dr.  Rajan   Kumar" -> "Dr Rajan Kumar").
-    private String sanitizeNameForRazorpay(String name) {
-        if (name == null) return "Doctor";
-        String cleaned = name.replaceAll("[^a-zA-Z ]", " ").replaceAll("\\s+", " ").trim();
-        return cleaned.isEmpty() ? "Doctor" : cleaned;
+    // =========================================================
+    // SANITIZE RAZORPAY NAME
+    // =========================================================
+
+    /**
+     * Razorpay contact_name:
+     * only alphabets + spaces
+     */
+    private String sanitizeNameForRazorpay(
+            String name) {
+
+        if (name == null) {
+            return "Doctor";
+        }
+
+        String cleaned =
+                name
+                        .replaceAll(
+                                "[^a-zA-Z ]",
+                                " "
+                        )
+                        .replaceAll(
+                                "\\s+",
+                                " "
+                        )
+                        .trim();
+
+        return cleaned.isEmpty()
+                ? "Doctor"
+                : cleaned;
     }
 
-    private JSONObject parseRouteResponse(HttpResponse<String> res) {
-        JSONObject responseJson = new JSONObject(res.body());
+    // =========================================================
+    // PARSE ROUTE RESPONSE
+    // =========================================================
+
+    private JSONObject parseRouteResponse(
+            HttpResponse<String> res) {
+
+        JSONObject responseJson =
+                new JSONObject(
+                        res.body()
+                );
+
         if (res.statusCode() >= 400) {
-            String msg = responseJson.has("error")
-                    ? responseJson.getJSONObject("error").optString("description", res.body())
-                    : res.body();
-            throw new BadRequestException("Razorpay Route error: " + msg);
+
+            String msg =
+                    responseJson.has("error")
+                            ? responseJson
+                                    .getJSONObject("error")
+                                    .optString(
+                                            "description",
+                                            res.body()
+                                    )
+                            : res.body();
+
+            throw new BadRequestException(
+                    "Razorpay Route error: "
+                            + msg
+            );
         }
+
         return responseJson;
+    }
+
+    // =========================================================
+    // COMMON RAZORPAY TIMEOUT WRAPPER
+    // =========================================================
+
+    /**
+     * Runs blocking Razorpay SDK call on a separate thread.
+     *
+     * Maximum wait = REQUEST_TIMEOUT
+     *
+     * This prevents a slow/hanging Razorpay SDK call from
+     * blocking the application request indefinitely.
+     */
+    private JSONObject callWithTimeout(
+            java.util.concurrent.Callable<JSONObject> call,
+            String action) {
+
+        CompletableFuture<JSONObject> future =
+                CompletableFuture.supplyAsync(() -> {
+
+                    try {
+
+                        return call.call();
+
+                    } catch (Exception e) {
+
+                        throw new CompletionException(e);
+                    }
+                });
+
+        try {
+
+            return future.get(
+                    REQUEST_TIMEOUT.getSeconds(),
+                    TimeUnit.SECONDS
+            );
+
+        } catch (TimeoutException e) {
+
+            future.cancel(true);
+
+            throw new BadRequestException(
+                    action
+                            + " timed out after "
+                            + REQUEST_TIMEOUT.getSeconds()
+                            + "s"
+            );
+
+        } catch (ExecutionException e) {
+
+            Throwable cause =
+                    e.getCause() != null
+                            ? e.getCause()
+                            : e;
+
+            Throwable rootCause =
+                    cause.getCause() != null
+                            ? cause.getCause()
+                            : cause;
+
+            throw new BadRequestException(
+                    action
+                            + " fail ho gaya: "
+                            + rootCause.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
+            future.cancel(true);
+
+            Thread.currentThread().interrupt();
+
+            throw new BadRequestException(
+                    action
+                            + " interrupted"
+            );
+        }
     }
 }

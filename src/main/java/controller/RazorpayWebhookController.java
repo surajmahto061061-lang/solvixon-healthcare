@@ -22,7 +22,7 @@ import java.time.LocalDateTime;
 // Events: payment.captured, payment.failed, account.activated, account.under_review,
 //         account.needs_clarification, account.rejected
 @RestController
-@RequestMapping("/api/public/webhooks")
+@RequestMapping("/api/payments")
 @RequiredArgsConstructor
 @Slf4j
 public class RazorpayWebhookController {
@@ -31,7 +31,7 @@ public class RazorpayWebhookController {
     private final AppointmentRepository appointmentRepository;
     private final BankDetailsRepository bankDetailsRepository;
 
-    @PostMapping("/razorpay")
+    @PostMapping("/webhook")
     public ResponseEntity<String> handleWebhook(
             @RequestBody String payload,
             @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature) {

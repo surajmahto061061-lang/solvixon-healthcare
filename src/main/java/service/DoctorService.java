@@ -1,9 +1,13 @@
 package service;
 
+import java.util.ArrayList;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,7 +17,6 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
-import enums.ApprovalStatus;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -75,33 +78,38 @@ public class DoctorService {
         return mapToResponse(doctor);
     }
 
-    public List<DoctorSearchResponse> searchDoctors(String specialization, String q,
-                                                      Boolean available, String sortBy) {
-        return searchDoctors(specialization, q, available, sortBy, null, null);
+    // Convenience overload — koi bhi caller jo pagination params nahi dena
+    // chahta, default page 0, size 20 mil jaata hai.
+    public Page<DoctorSearchResponse> searchDoctors(String specialization, String q,
+                                                      Boolean available, String sortBy,
+                                                      Double lat, Double lng) {
+        return searchDoctors(specialization, q, available, sortBy, lat, lng, 0, 20);
     }
 
     // ─── lat/lng diye jaane par nearest doctor sabse upar aayega — app khulte hi auto-filter ke liye ───
-    public List<DoctorSearchResponse> searchDoctors(String specialization, String q,
+    public Page<DoctorSearchResponse> searchDoctors(String specialization, String q,
                                                       Boolean available, String sortBy,
-                                                      Double lat, Double lng) {
-        List<Doctor> doctors = doctorRepository.findApprovedDoctors(ApprovalStatus.APPROVED);
+                                                      Double lat, Double lng,
+                                                      int page, int size) {
+        Pageable pageable = PageRequest.of(page, size);
+        Page<Doctor> doctorPage = doctorRepository.findApprovedDoctors(specialization, available, q, pageable);
 
-        List<DoctorSearchResponse> results = doctors.stream()
-                .filter(d -> specialization == null || d.getSpecialization()
-                        .equalsIgnoreCase(specialization))
-                .filter(d -> q == null || d.getUser().getName().toLowerCase().contains(q.toLowerCase())
-                        || d.getSpecialization().toLowerCase().contains(q.toLowerCase()))
-                .filter(d -> available == null || Boolean.TRUE.equals(d.getAvailable()) == available)
-                .map(d -> mapToSearchResponse(d, lat, lng))
-                .collect(Collectors.toList());
+        Page<DoctorSearchResponse> results = doctorPage.map(d -> mapToSearchResponse(d, lat, lng));
 
+        // Note: distance-sort ab sirf current page ke andar hi accurate hai, kyunki
+        // saara data ab DB-level pe hi paginate ho raha hai — poore dataset ko memory
+        // mein laake globally sort nahi karte (wahi purana N+1/no-pagination problem
+        // wapas aa jaata). Agar globally "sabse nearest pehle across all pages"
+        // chahiye, DB-level lat/lng calculation (jaise PostGIS) alag se chahiye hoga.
         if (lat != null && lng != null
                 && ("distance".equalsIgnoreCase(sortBy) || sortBy == null)) {
-            results.sort((a, b) -> {
+            List<DoctorSearchResponse> sorted = new ArrayList<>(results.getContent());
+            sorted.sort((a, b) -> {
                 if (a.getDistanceKm() == null) return 1;
                 if (b.getDistanceKm() == null) return -1;
                 return Double.compare(a.getDistanceKm(), b.getDistanceKm());
             });
+            return new PageImpl<>(sorted, pageable, results.getTotalElements());
         }
 
         return results;

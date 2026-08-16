@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import service.DoctorService;
 
+import org.springframework.data.domain.Page;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -28,25 +29,29 @@ public class DoctorController {
     // ─── Public search / discovery ───────────────────────────────────────────
 
     @GetMapping("/search")
-    public ResponseEntity<ApiResponse<List<DoctorSearchResponse>>> search(
+    public ResponseEntity<ApiResponse<Page<DoctorSearchResponse>>> search(
             @RequestParam(required = false) String specialization,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Boolean available,
             @RequestParam(required = false) String sortBy,
             @RequestParam(required = false) Double lat,
-            @RequestParam(required = false) Double lng) {
+            @RequestParam(required = false) Double lng,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok(ApiResponse.success(
-                doctorService.searchDoctors(specialization, q, available, sortBy, lat, lng)));
+                doctorService.searchDoctors(specialization, q, available, sortBy, lat, lng, page, size)));
     }
 
     // App open hote hi patient ki location se nearest doctors (auto-filter, no login needed)
     @GetMapping("/nearby")
-    public ResponseEntity<ApiResponse<List<DoctorSearchResponse>>> nearby(
+    public ResponseEntity<ApiResponse<Page<DoctorSearchResponse>>> nearby(
             @RequestParam Double lat,
             @RequestParam Double lng,
-            @RequestParam(required = false) String specialization) {
+            @RequestParam(required = false) String specialization,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok(ApiResponse.success(
-                doctorService.searchDoctors(specialization, null, null, "distance", lat, lng)));
+                doctorService.searchDoctors(specialization, null, null, "distance", lat, lng, page, size)));
     }
 
     @GetMapping("/specializations")

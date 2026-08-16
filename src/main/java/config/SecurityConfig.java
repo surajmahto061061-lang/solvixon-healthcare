@@ -3,6 +3,7 @@ package config;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import security.JwtAuthenticationFilter;
+import org.springframework.web.cors.CorsConfigurationSource;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,6 +21,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.firewall.HttpFirewall;
 import org.springframework.security.web.firewall.StrictHttpFirewall;
 
+
 import java.util.Map;
 
 @Configuration
@@ -29,6 +31,7 @@ import java.util.Map;
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final CorsConfigurationSource corsConfigurationSource;
 
     // ── FIX 1: Allow semicolons in URLs (jsessionid rejection fix) ───────────
     // StrictHttpFirewall by default blocks URLs with ";" — this happens when
@@ -44,9 +47,13 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-        http
-            // ── FIX 2: Disable CSRF (stateless JWT — no cookie session to protect) ──
-            .csrf(csrf -> csrf.disable())
+    	http
+        // ── FIX: wire CORS into Spring Security's own filter chain so preflight
+        // (OPTIONS) requests get handled correctly BEFORE authorization checks run ──
+        .cors(cors -> cors.configurationSource(corsConfigurationSource))
+
+        // ── FIX 2: Disable CSRF (stateless JWT — no cookie session to protect) ──
+        .csrf(csrf -> csrf.disable())
 
             // ── FIX 3: Stateless sessions — no HttpSession, no jsessionid ever ────
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
