@@ -138,6 +138,18 @@ public class DoctorService {
         Boolean current = doctor.getAvailable();
         if (current == null) current = false;
         Boolean newValue = !current;
+
+        // KYC gate: doctor can only go AVAILABLE if bank KYC is ACTIVATED
+        if (Boolean.TRUE.equals(newValue)) {
+            entity.BankDetails bank = doctor.getBankDetails();
+            boolean kycOk = bank != null && bank.getKycStatus() == enums.KycStatus.ACTIVATED;
+            if (!kycOk) {
+                throw new exception.BadRequestException(
+                    "Bank KYC complete kiye bina available nahi ho sakte — " +
+                    "pehle Bank & KYC tab me details submit karke Razorpay approval lein");
+            }
+        }
+
         // Direct JPQL UPDATE — bypasses Hibernate dirty checking issues
         int updated = doctorRepository.updateAvailabilityByUserId(userId, newValue);
         if (updated == 0) {

@@ -407,6 +407,15 @@ public class BookingService {
 
         appointment.setPaymentId(request.getRazorpayPaymentId());
         appointment.setStatus(AppointmentStatus.CONFIRMED);
+
+        // Assign sequential token number — same logic as guest flow
+        // Token = count of today's confirmed appointments for this doctor + 1
+        if (appointment.getTokenNumber() == null) {
+            int tokenNumber = (int) appointmentRepository.countByDoctorIdAndDate(
+                    appointment.getDoctor().getId(), appointment.getAppointmentDate()) + 1;
+            appointment.setTokenNumber(tokenNumber);
+        }
+
         appointmentRepository.save(appointment);
 
         return mapToAppointmentResponse(appointment);

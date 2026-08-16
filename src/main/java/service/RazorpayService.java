@@ -527,19 +527,18 @@ public class RazorpayService {
             String contactName) {
 
         if (email == null || email.isBlank()) {
-            throw new BadRequestException(
-                    "Doctor email required hai"
-            );
+            throw new BadRequestException("Doctor email required hai");
         }
 
+        // Razorpay requires 8-15 digits — strip +91 country code if present
+        if (phone != null) {
+            phone = phone.replaceAll("^\\+91", "").replaceAll("[^0-9]", "");
+        }
         if (phone == null || phone.isBlank()) {
-            throw new BadRequestException(
-                    "Doctor phone required hai"
-            );
+            throw new BadRequestException("Doctor phone required hai");
         }
 
-        JSONObject body =
-                new JSONObject();
+        JSONObject body = new JSONObject();
 
         body.put(
                 "email",
@@ -599,51 +598,8 @@ public class RazorpayService {
         // REGISTERED ADDRESS
         // -----------------------------------------------------
 
-        JSONObject address =
-                new JSONObject();
-
-        address.put(
-                "street1",
-                "India"
-        );
-
-        address.put(
-                "street2",
-                "India"
-        );
-
-        address.put(
-                "city",
-                "Delhi"
-        );
-
-        address.put(
-                "state",
-                "Delhi"
-        );
-
-        address.put(
-                "postal_code",
-                "110001"
-        );
-
-        address.put(
-                "country",
-                "IN"
-        );
-
-        JSONObject addresses =
-                new JSONObject();
-
-        addresses.put(
-                "registered",
-                address
-        );
-
-        profile.put(
-                "addresses",
-                addresses
-        );
+        // NOTE: address is OPTIONAL in POST /v2/accounts per Razorpay Route API docs
+        // — not including it avoids the "street2 field is required" error
 
         body.put(
                 "profile",
