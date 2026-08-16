@@ -1,6 +1,5 @@
 package repository;
 
-
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -19,21 +18,20 @@ import java.util.Optional;
 public interface DoctorRepository extends JpaRepository<Doctor, Long> {
     Optional<Doctor> findByUserId(Long userId);
 
- // DoctorRepository.java — purana method PURA replace karo isi naam ke saath
     @Query("""
         SELECT d FROM Doctor d JOIN FETCH d.user u
         WHERE u.approvalStatus = enums.ApprovalStatus.APPROVED
-          AND (:specialization IS NULL OR LOWER(d.specialization) = LOWER(:specialization))
+          AND (:specialization IS NULL OR LOWER(d.specialization) = LOWER(CAST(:specialization AS string)))
           AND (:available IS NULL OR d.available = :available)
-          AND (:q IS NULL OR LOWER(u.name) LIKE LOWER(CONCAT('%', :q, '%'))
-                          OR LOWER(d.specialization) LIKE LOWER(CONCAT('%', :q, '%')))
+          AND (:q IS NULL OR LOWER(u.name) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%'))
+                          OR LOWER(d.specialization) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%')))
         """)
     Page<Doctor> findApprovedDoctors(@Param("specialization") String specialization,
                                       @Param("available") Boolean available,
                                       @Param("q") String q,
                                       Pageable pageable);
-    
-    
+
+
     @Query("SELECT DISTINCT d.specialization FROM Doctor d WHERE d.specialization IS NOT NULL")
     List<String> findAllSpecializations();
 
