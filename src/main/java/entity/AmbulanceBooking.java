@@ -4,6 +4,8 @@ package entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import enums.BookingStatus;
 
@@ -43,6 +45,7 @@ public class AmbulanceBooking {
 
     @Enumerated(EnumType.STRING)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     private BookingStatus status = BookingStatus.PENDING;
 
     private LocalDateTime requestedAt;

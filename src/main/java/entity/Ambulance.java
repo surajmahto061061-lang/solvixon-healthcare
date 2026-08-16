@@ -4,6 +4,8 @@ package entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import enums.AmbulanceStatus;
@@ -32,6 +34,7 @@ public class Ambulance {
 
     @Enumerated(EnumType.STRING)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     private AmbulanceStatus status = AmbulanceStatus.AVAILABLE;
 
     // Current live location (REST fallback)

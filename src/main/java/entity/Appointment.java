@@ -3,7 +3,9 @@ package entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 import enums.AppointmentStatus;
 
@@ -36,7 +38,7 @@ public class Appointment {
     @JoinColumn(name = "doctor_id", nullable = false)
     private Doctor doctor;
 
-    @OneToOne(fetch = FetchType.LAZY)
+    @OneToOne
     @JoinColumn(name = "slot_id", nullable = false)
     private DoctorSlot slot;
 
@@ -48,6 +50,7 @@ public class Appointment {
 
     @Enumerated(EnumType.STRING)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     private AppointmentStatus status = AppointmentStatus.PENDING_PAYMENT;
 
     // `fee` = total the patient pays (doctorFee + platformFee).

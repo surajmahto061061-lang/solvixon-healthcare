@@ -3,7 +3,9 @@ package entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 import enums.BedStatus;
 
@@ -33,6 +35,7 @@ public class Bed {
 
     @Enumerated(EnumType.STRING)
     @Builder.Default
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     private BedStatus status = BedStatus.AVAILABLE;
 
     // Currently admitted patient (nullable when bed is free). Only set when the patient
