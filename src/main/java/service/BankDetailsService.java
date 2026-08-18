@@ -223,8 +223,12 @@ public class BankDetailsService {
     }
 
     private void applyStatus(BankDetails bank, JSONObject razorpayResponse) {
-        String status = razorpayResponse.optString("status",
-                razorpayResponse.optString("activation_status", ""));
+        // Razorpay Route Product entity ka asli KYC-state field "activation_status" hai
+        // (values: needs_clarification / under_review / activated) — "status" field product
+        // creation ka generic status hota hai (e.g. "created") aur KYC state reflect NAHI karta.
+        // Pehle activation_status try karo, "status" sirf fallback ke roop me.
+        String status = razorpayResponse.optString("activation_status",
+                razorpayResponse.optString("status", ""));
         bank.setKycStatus(mapStatus(status));
         bank.setKycMessage(status);
         bank.setKycUpdatedAt(LocalDateTime.now());
