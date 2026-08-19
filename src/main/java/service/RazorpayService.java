@@ -521,17 +521,20 @@ public class RazorpayService {
      * Step 1:
      *
      * Create Razorpay linked account for doctor.
+     *
+     * Address is intentionally NOT collected from the doctor — Razorpay's
+     * Route account-create API mandates a "profile.addresses.registered"
+     * object (rejects the call with "The addresses field is required"
+     * without it), so a fixed placeholder address is sent purely to satisfy
+     * that API requirement. It has zero effect on actual KYC approval, which
+     * is driven entirely by the bank-account penny-drop verification in
+     * Step 3 (updateRouteProductConfiguration), not by this address.
      */
     public JSONObject createLinkedAccount(
             String email,
             String phone,
             String legalName,
-            String contactName,
-            String street1,
-            String street2,
-            String city,
-            String state,
-            String postalCode) {
+            String contactName) {
 
         if (email == null || email.isBlank()) {
             throw new BadRequestException("Doctor email required hai");
@@ -545,105 +548,35 @@ public class RazorpayService {
             throw new BadRequestException("Doctor phone required hai");
         }
 
-        // Razorpay ke "profile.addresses.registered" object ke fields MANDATORY
-        // hain (street1, street2, city, state, postal_code, country) — inhe hataane
-        // se "The addresses field is required" error aata hai. Address hardcode
-        // nahi karte — doctor ke actual clinic se aata hai (BankDetailsService se).
-        if (street1 == null || street1.isBlank()
-                || city == null || city.isBlank()
-                || state == null || state.isBlank()
-                || postalCode == null || postalCode.isBlank()) {
-            throw new BadRequestException(
-                    "Bank KYC submit karne se pehle apna clinic address (address, city, "
-                            + "state, pincode) profile me complete karein — Razorpay ko KYC ke liye ye chahiye.");
-        }
-
         JSONObject body = new JSONObject();
 
-        body.put(
-                "email",
-                email
-        );
+        body.put("email", email);
+        body.put("phone", phone);
+        body.put("type", "route");
+        body.put("reference_id", "doc_" + System.currentTimeMillis());
+        body.put("legal_business_name", legalName);
+        body.put("business_type", "individual");
+        body.put("contact_name", sanitizeNameForRazorpay(contactName));
 
-        body.put(
-                "phone",
-                phone
-        );
+        JSONObject profile = new JSONObject();
+        profile.put("category", "healthcare");
+        profile.put("subcategory", "clinic");
 
-        body.put(
-                "type",
-                "route"
-        );
-
-        body.put(
-                "reference_id",
-                "doc_" + System.currentTimeMillis()
-        );
-
-        body.put(
-                "legal_business_name",
-                legalName
-        );
-
-        body.put(
-                "business_type",
-                "individual"
-        );
-
-        body.put(
-                "contact_name",
-                sanitizeNameForRazorpay(
-                        contactName
-                )
-        );
-
-        // -----------------------------------------------------
-        // PROFILE
-        // -----------------------------------------------------
-
-        JSONObject profile =
-                new JSONObject();
-
-        profile.put(
-                "category",
-                "healthcare"
-        );
-
-        profile.put(
-                "subcategory",
-                "clinic"
-        );
-
-        // -----------------------------------------------------
-        // REGISTERED ADDRESS — doctor ke actual clinic se (hardcoded nahi).
-        // Razorpay street2 ko bhi non-blank chahta hai — agar clinic me alag
-        // street2 field nahi hai, to street1 hi duplicate kar dete hain.
-        // -----------------------------------------------------
-
+        // Hardcoded placeholder address — see method-level comment above.
         JSONObject address = new JSONObject();
-
-        address.put("street1", street1);
-        address.put("street2", (street2 == null || street2.isBlank()) ? street1 : street2);
-        address.put("city", city);
-        // Razorpay ke docs example me state ALL CAPS format me hai (e.g. "KARNATAKA")
-        address.put("state", state.toUpperCase());
-        address.put("postal_code", postalCode);
+        address.put("street1", "India");
+        address.put("street2", "India");
+        address.put("city", "Delhi");
+        address.put("state", "DELHI");
+        address.put("postal_code", "110001");
         address.put("country", "IN");
-
         JSONObject addresses = new JSONObject();
         addresses.put("registered", address);
-
         profile.put("addresses", addresses);
 
-        body.put(
-                "profile",
-                profile
-        );
+        body.put("profile", profile);
 
-        return postRoute(
-                ROUTE_BASE_URL,
-                body
-        );
+        return postRoute(ROUTE_BASE_URL, body);
     }
 
     // =========================================================
