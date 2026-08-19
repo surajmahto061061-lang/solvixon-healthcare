@@ -19,6 +19,9 @@ public class DoctorSearchResponse {
     private Integer experienceYears;
     private Double consultationFee;
     private Boolean available;
+    // True sirf jab doctor ki Razorpay KYC ACTIVATED hai — booking allow karne se
+    // pehle frontend isko check karke 'KYC Pending' badge dikha sakta hai.
+    private Boolean kycActivated;
     private Double latitude;
     private Double longitude;
     private String clinicName;

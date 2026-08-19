@@ -57,6 +57,19 @@ public class BookingService {
     private final PasswordEncoder passwordEncoder;
     private final RazorpayService razorpayService;
 
+    // Booking accept karne se pehle check karo doctor ki Razorpay KYC ACTIVATED hai —
+    // warna payment ho jaayegi lekin doctor ke account mein split nahi hoga.
+    private void requireDoctorKycActivated(Doctor doctor) {
+        var bankDetails = bankDetailsRepository.findByDoctorId(doctor.getId()).orElse(null);
+        boolean kycActivated = bankDetails != null
+                && bankDetails.getKycStatus() == enums.KycStatus.ACTIVATED
+                && bankDetails.getRazorpayAccountId() != null;
+        if (!kycActivated) {
+            throw new BadRequestException(
+                "Ye doctor abhi bookings ke liye available nahi hai — payment setup (KYC) pending hai");
+        }
+    }
+
     public AppointmentResponse bookAppointment(Long patientId, AppointmentRequest request) {
         DoctorSlot slot = slotRepository.findById(request.getSlotId())
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
@@ -66,6 +79,7 @@ public class BookingService {
         }
 
         Doctor doctor = slot.getDoctor();
+        requireDoctorKycActivated(doctor);
         User patient = userRepository.findById(patientId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient not found"));
 
@@ -103,6 +117,7 @@ public class BookingService {
         }
 
         Doctor doctor = slot.getDoctor();
+        requireDoctorKycActivated(doctor);
         User patient = findOrCreateGuestPatient(request.getPatientName(), request.getPatientPhone(), request.getPatientEmail());
 
         Appointment appointment = Appointment.builder()
@@ -215,6 +230,7 @@ public class BookingService {
         }
 
         Doctor doctor = slot.getDoctor();
+        requireDoctorKycActivated(doctor);
         double fee = razorpayService.calculateTotalAmount(doctor.getConsultationFee());
         if (fee <= 0) {
             throw new BadRequestException("Doctor ki consultation fee set nahi hai");
@@ -407,15 +423,6 @@ public class BookingService {
 
         appointment.setPaymentId(request.getRazorpayPaymentId());
         appointment.setStatus(AppointmentStatus.CONFIRMED);
-
-        // Assign sequential token number — same logic as guest flow
-        // Token = count of today's confirmed appointments for this doctor + 1
-        if (appointment.getTokenNumber() == null) {
-            int tokenNumber = (int) appointmentRepository.countByDoctorIdAndDate(
-                    appointment.getDoctor().getId(), appointment.getAppointmentDate()) + 1;
-            appointment.setTokenNumber(tokenNumber);
-        }
-
         appointmentRepository.save(appointment);
 
         return mapToAppointmentResponse(appointment);

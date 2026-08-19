@@ -17,9 +17,11 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
+import enums.KycStatus;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
+import repository.BankDetailsRepository;
 import repository.DoctorRepository;
 import repository.UserRepository;
 
@@ -28,6 +30,7 @@ import repository.UserRepository;
 public class DoctorService {
 
     private final DoctorRepository doctorRepository;
+    private final BankDetailsRepository bankDetailsRepository;
     private final UserRepository userRepository;
 
     public DoctorResponse createProfile(Long userId, DoctorProfileRequest request) {
@@ -45,8 +48,6 @@ public class DoctorService {
                 .experienceYears(request.getExperienceYears())
                 .bio(request.getBio())
                 .consultationFee(request.getConsultationFee())
-                // Yahan bhi false hi rahega — availability ab sirf KYC activation se control
-                // hoti hai (dekho BankDetailsService.applyStatus()), yahan hardcode nahi karna.
                 .available(false)
                 .build();
 
@@ -162,7 +163,17 @@ public class DoctorService {
         doctorRepository.save(doctor);
     }
 
+    // Doctor apna availability toggle kar sakta hai, LEKIN patient ko tabhi
+    // 'available' (bookable) dikhna chahiye jab KYC bhi ACTIVATED ho — warna
+    // booking accept hoke bhi payment doctor ke account mein split nahi ho payega.
+    private boolean isKycActivated(Long doctorId) {
+        return bankDetailsRepository.findByDoctorId(doctorId)
+                .map(bd -> bd.getKycStatus() == KycStatus.ACTIVATED)
+                .orElse(false);
+    }
+
     private DoctorResponse mapToResponse(Doctor doctor) {
+        boolean kycActivated = isKycActivated(doctor.getId());
         return DoctorResponse.builder()
                 .id(doctor.getId())
                 .userId(doctor.getUser().getId())
@@ -174,7 +185,8 @@ public class DoctorService {
                 .experienceYears(doctor.getExperienceYears())
                 .bio(doctor.getBio())
                 .consultationFee(doctor.getConsultationFee())
-                .available(doctor.getAvailable())
+                .available(Boolean.TRUE.equals(doctor.getAvailable()) && kycActivated)
+                .kycActivated(kycActivated)
                 .approvalStatus(doctor.getUser().getApprovalStatus().name())
                 .latitude(doctor.getLatitude())
                 .longitude(doctor.getLongitude())
@@ -194,6 +206,8 @@ public class DoctorService {
                     doctor.getLatitude(), doctor.getLongitude()) * 10.0) / 10.0;
         }
 
+        boolean kycActivated = isKycActivated(doctor.getId());
+
         return DoctorSearchResponse.builder()
                 .id(doctor.getId())
                 .name(doctor.getUser().getName())
@@ -201,7 +215,8 @@ public class DoctorService {
                 .qualification(doctor.getQualification())
                 .experienceYears(doctor.getExperienceYears())
                 .consultationFee(doctor.getConsultationFee())
-                .available(doctor.getAvailable())
+                .available(Boolean.TRUE.equals(doctor.getAvailable()) && kycActivated)
+                .kycActivated(kycActivated)
                 .latitude(doctor.getLatitude())
                 .longitude(doctor.getLongitude())
                 .distanceKm(distanceKm)

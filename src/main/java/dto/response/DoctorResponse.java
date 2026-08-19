@@ -23,6 +23,9 @@ public class DoctorResponse {
     private String bio;
     private Double consultationFee;
     private Boolean available;
+    // True sirf jab doctor ki Razorpay KYC ACTIVATED hai — patient-facing 'available'
+    // isi se aur doctor ke apne toggle dono se mil ke decide hota hai.
+    private Boolean kycActivated;
     private String approvalStatus;
     private Double latitude;
     private Double longitude;
