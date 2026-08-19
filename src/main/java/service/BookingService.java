@@ -57,16 +57,19 @@ public class BookingService {
     private final PasswordEncoder passwordEncoder;
     private final RazorpayService razorpayService;
 
-    // Booking accept karne se pehle check karo doctor ki Razorpay KYC ACTIVATED hai —
-    // warna payment ho jaayegi lekin doctor ke account mein split nahi hoga.
+    // ─── KYC gate — patient kisi bhi doctor ko book NAHI kar sakta jab tak
+    // uska bank KYC (Razorpay Route) ACTIVATED nahi hai. Slot list me kabhi
+    // stale/legacy data ki wajah se aisa doctor dikh bhi jaaye, ye guard
+    // booking-time pe hard block karta hai — bookAppointment,
+    // bookGuestAppointment, aur createGuestOrderPrePay teeno entry points
+    // (login, QR-guest, pre-pay-guest) me lagaya gaya hai.
     private void requireDoctorKycActivated(Doctor doctor) {
-        var bankDetails = bankDetailsRepository.findByDoctorId(doctor.getId()).orElse(null);
-        boolean kycActivated = bankDetails != null
-                && bankDetails.getKycStatus() == enums.KycStatus.ACTIVATED
-                && bankDetails.getRazorpayAccountId() != null;
-        if (!kycActivated) {
+        boolean activated = bankDetailsRepository.findByDoctorId(doctor.getId())
+                .map(b -> b.getKycStatus() == enums.KycStatus.ACTIVATED)
+                .orElse(false);
+        if (!activated) {
             throw new BadRequestException(
-                "Ye doctor abhi bookings ke liye available nahi hai — payment setup (KYC) pending hai");
+                    "Ye doctor abhi booking ke liye available nahi hai (KYC pending) — thodi der baad try karein.");
         }
     }
 

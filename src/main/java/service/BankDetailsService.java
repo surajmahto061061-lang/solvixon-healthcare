@@ -59,27 +59,11 @@ public class BankDetailsService {
 
             // ── Step 1: Linked account create (ya reuse) ─────────────────────
             if (bank.getRazorpayAccountId() == null) {
-
-                // Razorpay KYC ke liye clinic address MANDATORY hai. Doctor ka
-                // pehla/primary clinic use karte hain — agar clinic hi nahi hai,
-                // to clear error dete hain (hardcoded "India"/"Delhi" nahi daalte).
-                if (doctor.getClinics() == null || doctor.getClinics().isEmpty()) {
-                    throw new exception.BadRequestException(
-                            "Bank KYC submit karne se pehle kam se kam ek clinic add karein "
-                                    + "(Profile → Clinic) — Razorpay ko address ke liye chahiye.");
-                }
-                entity.Clinic primaryClinic = doctor.getClinics().get(0);
-
                 JSONObject account = razorpayService.createLinkedAccount(
                         buildRazorpayRouteEmail(doctor),
                         doctor.getUser().getPhone(),
                         request.getAccountHolderName(),
-                        doctor.getUser().getName(),
-                        primaryClinic.getAddress(),
-                        primaryClinic.getName(),
-                        primaryClinic.getCity(),
-                        primaryClinic.getState(),
-                        primaryClinic.getPincode()
+                        doctor.getUser().getName()
                 );
                 bank.setRazorpayAccountId(account.getString("id"));
                 bank.setRouteProductRequested(false);
@@ -151,12 +135,14 @@ public class BankDetailsService {
                 bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
                 bank.setKycMessage("Razorpay KYC failed: " + msg);
             }
+            syncDoctorAvailability(doctor, bank.getKycStatus());
 
         } catch (Exception e) {
             log.error("[Bank KYC] submitBankDetails FAILED (unexpected exception) — doctorId={}",
                     doctor.getId(), e);
             bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
             bank.setKycMessage("Razorpay KYC failed: " + e.getMessage());
+            syncDoctorAvailability(doctor, bank.getKycStatus());
         }
 
         return toResponse(bankDetailsRepository.save(bank));
@@ -210,6 +196,7 @@ public class BankDetailsService {
                     bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
                     bank.setKycMessage("Status refresh fail: " + e.getMessage());
                 }
+                syncDoctorAvailability(doctor, bank.getKycStatus());
             }
             bankDetailsRepository.save(bank);
         }
@@ -239,15 +226,50 @@ public class BankDetailsService {
     }
 
     private void applyStatus(BankDetails bank, JSONObject razorpayResponse) {
-        // Razorpay Route Product entity ka asli KYC-state field "activation_status" hai
-        // (values: needs_clarification / under_review / activated) — "status" field product
-        // creation ka generic status hota hai (e.g. "created") aur KYC state reflect NAHI karta.
-        // Pehle activation_status try karo, "status" sirf fallback ke roop me.
-        String status = razorpayResponse.optString("activation_status",
-                razorpayResponse.optString("status", ""));
+        String status = razorpayResponse.optString("status",
+                razorpayResponse.optString("activation_status", ""));
         bank.setKycStatus(mapStatus(status));
         bank.setKycMessage(status);
         bank.setKycUpdatedAt(LocalDateTime.now());
+        syncDoctorAvailability(bank.getDoctor(), bank.getKycStatus());
+    }
+
+    // ─── Doctor availability KYC ke saath sync ───
+    // Sirf KYC ACTIVATED hone par hi doctor "available" ho sakta hai — koi
+    // bhi doctor bina bank-KYC complete kiye patient search/booking me nahi
+    // dikhna/bookable nahi hona chahiye. Isi wajah se ye method har us jagah
+    // se call hota hai jahan bhi kycStatus badalta hai (chahe success ho ya
+    // failure/rollback — taaki koi bhi path stale/galat state na chhode):
+    //   - submitBankDetails() ke Step 2/3 success (applyStatus se)
+    //   - submitBankDetails() ke dono catch blocks (BadRequestException + generic)
+    //   - refreshKycStatus() success (applyStatus se) aur uska catch block
+    //   - Razorpay webhook (account.* events) — applyKycStatusFromWebhook() se
+    public void syncDoctorAvailability(Doctor doctor, KycStatus status) {
+        if (doctor == null) return;
+        boolean shouldBeAvailable = (status == KycStatus.ACTIVATED);
+        if (!Boolean.valueOf(shouldBeAvailable).equals(doctor.getAvailable())) {
+            doctor.setAvailable(shouldBeAvailable);
+            doctorRepository.save(doctor);
+            log.info("[Bank KYC] Doctor {} availability -> {} (KYC status: {})",
+                    doctor.getId(), shouldBeAvailable, status);
+        }
+    }
+
+    // Razorpay webhook (account.activated / account.rejected / etc.) se call
+    // hota hai — RazorpayWebhookController me ye same status-mapping logic
+    // duplicate nahi hoti, aur availability-sync yahan se bhi guaranteed hota hai.
+    @Transactional
+    public void applyKycStatusFromWebhook(String razorpayAccountId, String rawStatus) {
+        bankDetailsRepository.findByRazorpayAccountId(razorpayAccountId).ifPresent(bank -> {
+            KycStatus mapped = mapStatus(rawStatus);
+            bank.setKycStatus(mapped);
+            bank.setKycMessage(rawStatus);
+            bank.setKycUpdatedAt(LocalDateTime.now());
+            bankDetailsRepository.save(bank);
+            syncDoctorAvailability(bank.getDoctor(), mapped);
+            log.info("[Bank KYC][Webhook] account {} -> status={}, mapped={}",
+                    razorpayAccountId, rawStatus, mapped);
+        });
     }
 
     private KycStatus mapStatus(String s) {

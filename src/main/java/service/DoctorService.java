@@ -17,6 +17,7 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
+import enums.KycStatus;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -29,8 +30,8 @@ import repository.UserRepository;
 public class DoctorService {
 
     private final DoctorRepository doctorRepository;
-    private final BankDetailsRepository bankDetailsRepository;
     private final UserRepository userRepository;
+    private final BankDetailsRepository bankDetailsRepository;
 
     public DoctorResponse createProfile(Long userId, DoctorProfileRequest request) {
         if (doctorRepository.findByUserId(userId).isPresent()) {
@@ -140,6 +141,14 @@ public class DoctorService {
         Boolean current = doctor.getAvailable();
         if (current == null) current = false;
         Boolean newValue = !current;
+
+        // Doctor khud ko "available" ON nahi kar sakta jab tak bank KYC
+        // ACTIVATED nahi hai — warna wo is toggle se KYC-gate bypass kar sakta.
+        if (newValue && !isKycActivated(doctor.getId())) {
+            throw new BadRequestException(
+                    "Available hone se pehle bank KYC (Razorpay Route) complete/activated karna zaroori hai.");
+        }
+
         // Direct JPQL UPDATE — bypasses Hibernate dirty checking issues
         int updated = doctorRepository.updateAvailabilityByUserId(userId, newValue);
         if (updated == 0) {
@@ -162,12 +171,15 @@ public class DoctorService {
         doctorRepository.save(doctor);
     }
 
-    // Doctor apna availability toggle kar sakta hai, LEKIN patient ko tabhi
-    // 'available' (bookable) dikhna chahiye jab KYC bhi ACTIVATED ho — warna
-    // booking accept hoke bhi payment doctor ke account mein split nahi ho payega.
+    // ─── KYC-gated availability ───
+    // doctor.available sirf tab true hota hai jab BankDetailsService ne KYC
+    // ACTIVATED hone par set kiya ho — lekin defensive double-check yahan bhi
+    // rakhte hain (legacy data / kabhi sync miss ho jaaye us case ke liye):
+    // frontend ko jo "available" dikhta hai wo hamesha doctor.available AND
+    // kycActivated dono true hone par hi true hoga.
     private boolean isKycActivated(Long doctorId) {
         return bankDetailsRepository.findByDoctorId(doctorId)
-                .map(bd -> bd.getKycStatus() == enums.KycStatus.ACTIVATED)
+                .map(b -> b.getKycStatus() == KycStatus.ACTIVATED)
                 .orElse(false);
     }
 
@@ -206,7 +218,6 @@ public class DoctorService {
         }
 
         boolean kycActivated = isKycActivated(doctor.getId());
-
         return DoctorSearchResponse.builder()
                 .id(doctor.getId())
                 .name(doctor.getUser().getName())

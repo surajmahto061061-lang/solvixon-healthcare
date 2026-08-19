@@ -7,31 +7,26 @@ import org.json.JSONObject;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import entity.Appointment;
-import entity.BankDetails;
 import enums.AppointmentStatus;
-import enums.KycStatus;
 import repository.AppointmentRepository;
-import repository.BankDetailsRepository;
+import service.BankDetailsService;
 import service.RazorpayService;
-
-import java.time.LocalDateTime;
 
 // Razorpay Dashboard > Account & Settings > Webhooks me ye URL register karein:
 //   https://<aapka-domain>/api/public/webhooks/razorpay
 // Events: payment.captured, payment.failed, account.activated, account.under_review,
 //         account.needs_clarification, account.rejected
 @RestController
-@RequestMapping("/api/payments")
+@RequestMapping("/api/public/webhooks")
 @RequiredArgsConstructor
 @Slf4j
 public class RazorpayWebhookController {
 
     private final RazorpayService razorpayService;
     private final AppointmentRepository appointmentRepository;
-    private final BankDetailsRepository bankDetailsRepository;
+    private final BankDetailsService bankDetailsService;
 
-    @PostMapping("/webhook")
+    @PostMapping("/razorpay")
     public ResponseEntity<String> handleWebhook(
             @RequestBody String payload,
             @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature) {
@@ -62,24 +57,16 @@ public class RazorpayWebhookController {
 
         } else if (eventType.startsWith("account.")) {
             // account.activated / account.under_review / account.needs_clarification / account.rejected
+            // BankDetailsService.applyKycStatusFromWebhook() status mapping + doctor
+            // availability sync dono ek hi jagah (BankDetailsService) se karta hai —
+            // yahan duplicate logic nahi rakhte, taaki availability-sync ye path bhi
+            // guaranteed cover kare.
             JSONObject account = event.getJSONObject("payload").getJSONObject("account").getJSONObject("entity");
             String accountId = account.optString("id");
             String status = account.optString("status",
                     account.optString("activation_status", ""));
 
-            bankDetailsRepository.findByRazorpayAccountId(accountId).ifPresent(bank -> {
-                KycStatus mapped = switch (status.toLowerCase()) {
-                    case "activated" -> KycStatus.ACTIVATED;
-                    case "rejected" -> KycStatus.REJECTED;
-                    case "needs_clarification" -> KycStatus.NEEDS_CLARIFICATION;
-                    default -> KycStatus.PENDING;
-                };
-                bank.setKycStatus(mapped);
-                bank.setKycMessage(status);
-                bank.setKycUpdatedAt(LocalDateTime.now());
-                bankDetailsRepository.save(bank);
-                log.info("[Razorpay Webhook] account {} -> status={}, mapped={}", accountId, status, mapped);
-            });
+            bankDetailsService.applyKycStatusFromWebhook(accountId, status);
         }
 
         return ResponseEntity.ok("ok");
