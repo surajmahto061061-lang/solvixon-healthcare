@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import exception.BadRequestException;
+import lombok.extern.slf4j.Slf4j;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 @Service
+@Slf4j
 public class RazorpayService {
 
     @Value("${razorpay.key-id}")
@@ -524,7 +526,12 @@ public class RazorpayService {
             String email,
             String phone,
             String legalName,
-            String contactName) {
+            String contactName,
+            String street1,
+            String street2,
+            String city,
+            String state,
+            String postalCode) {
 
         if (email == null || email.isBlank()) {
             throw new BadRequestException("Doctor email required hai");
@@ -536,6 +543,19 @@ public class RazorpayService {
         }
         if (phone == null || phone.isBlank()) {
             throw new BadRequestException("Doctor phone required hai");
+        }
+
+        // Razorpay ke "profile.addresses.registered" object ke fields MANDATORY
+        // hain (street1, street2, city, state, postal_code, country) — inhe hataane
+        // se "The addresses field is required" error aata hai. Address hardcode
+        // nahi karte — doctor ke actual clinic se aata hai (BankDetailsService se).
+        if (street1 == null || street1.isBlank()
+                || city == null || city.isBlank()
+                || state == null || state.isBlank()
+                || postalCode == null || postalCode.isBlank()) {
+            throw new BadRequestException(
+                    "Bank KYC submit karne se pehle apna clinic address (address, city, "
+                            + "state, pincode) profile me complete karein — Razorpay ko KYC ke liye ye chahiye.");
         }
 
         JSONObject body = new JSONObject();
@@ -595,11 +615,25 @@ public class RazorpayService {
         );
 
         // -----------------------------------------------------
-        // REGISTERED ADDRESS
+        // REGISTERED ADDRESS — doctor ke actual clinic se (hardcoded nahi).
+        // Razorpay street2 ko bhi non-blank chahta hai — agar clinic me alag
+        // street2 field nahi hai, to street1 hi duplicate kar dete hain.
         // -----------------------------------------------------
 
-        // NOTE: address is OPTIONAL in POST /v2/accounts per Razorpay Route API docs
-        // — not including it avoids the "street2 field is required" error
+        JSONObject address = new JSONObject();
+
+        address.put("street1", street1);
+        address.put("street2", (street2 == null || street2.isBlank()) ? street1 : street2);
+        address.put("city", city);
+        // Razorpay ke docs example me state ALL CAPS format me hai (e.g. "KARNATAKA")
+        address.put("state", state.toUpperCase());
+        address.put("postal_code", postalCode);
+        address.put("country", "IN");
+
+        JSONObject addresses = new JSONObject();
+        addresses.put("registered", address);
+
+        profile.put("addresses", addresses);
 
         body.put(
                 "profile",
@@ -1186,6 +1220,8 @@ public class RazorpayService {
                 );
 
         if (res.statusCode() >= 400) {
+
+            log.error("[Razorpay Route] {} response: {}", res.statusCode(), res.body());
 
             String msg =
                     responseJson.has("error")

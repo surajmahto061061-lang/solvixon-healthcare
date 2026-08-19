@@ -59,11 +59,27 @@ public class BankDetailsService {
 
             // ── Step 1: Linked account create (ya reuse) ─────────────────────
             if (bank.getRazorpayAccountId() == null) {
+
+                // Razorpay KYC ke liye clinic address MANDATORY hai. Doctor ka
+                // pehla/primary clinic use karte hain — agar clinic hi nahi hai,
+                // to clear error dete hain (hardcoded "India"/"Delhi" nahi daalte).
+                if (doctor.getClinics() == null || doctor.getClinics().isEmpty()) {
+                    throw new exception.BadRequestException(
+                            "Bank KYC submit karne se pehle kam se kam ek clinic add karein "
+                                    + "(Profile → Clinic) — Razorpay ko address ke liye chahiye.");
+                }
+                entity.Clinic primaryClinic = doctor.getClinics().get(0);
+
                 JSONObject account = razorpayService.createLinkedAccount(
                         buildRazorpayRouteEmail(doctor),
                         doctor.getUser().getPhone(),
                         request.getAccountHolderName(),
-                        doctor.getUser().getName()
+                        doctor.getUser().getName(),
+                        primaryClinic.getAddress(),
+                        primaryClinic.getName(),
+                        primaryClinic.getCity(),
+                        primaryClinic.getState(),
+                        primaryClinic.getPincode()
                 );
                 bank.setRazorpayAccountId(account.getString("id"));
                 bank.setRouteProductRequested(false);
@@ -135,14 +151,12 @@ public class BankDetailsService {
                 bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
                 bank.setKycMessage("Razorpay KYC failed: " + msg);
             }
-            syncDoctorAvailability(bank, bank.getKycStatus());
 
         } catch (Exception e) {
             log.error("[Bank KYC] submitBankDetails FAILED (unexpected exception) — doctorId={}",
                     doctor.getId(), e);
             bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
             bank.setKycMessage("Razorpay KYC failed: " + e.getMessage());
-            syncDoctorAvailability(bank, bank.getKycStatus());
         }
 
         return toResponse(bankDetailsRepository.save(bank));
@@ -196,7 +210,6 @@ public class BankDetailsService {
                     bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
                     bank.setKycMessage("Status refresh fail: " + e.getMessage());
                 }
-                syncDoctorAvailability(bank, bank.getKycStatus());
             }
             bankDetailsRepository.save(bank);
         }
@@ -226,36 +239,15 @@ public class BankDetailsService {
     }
 
     private void applyStatus(BankDetails bank, JSONObject razorpayResponse) {
-        String status = razorpayResponse.optString("status",
-                razorpayResponse.optString("activation_status", ""));
-        KycStatus mapped = mapStatus(status);
-        bank.setKycStatus(mapped);
+        // Razorpay Route Product entity ka asli KYC-state field "activation_status" hai
+        // (values: needs_clarification / under_review / activated) — "status" field product
+        // creation ka generic status hota hai (e.g. "created") aur KYC state reflect NAHI karta.
+        // Pehle activation_status try karo, "status" sirf fallback ke roop me.
+        String status = razorpayResponse.optString("activation_status",
+                razorpayResponse.optString("status", ""));
+        bank.setKycStatus(mapStatus(status));
         bank.setKycMessage(status);
         bank.setKycUpdatedAt(LocalDateTime.now());
-
-        // ── Doctor.available ko KYC status se sync karo ──────────────────────
-        // Ye woh gap tha jiski wajah se KYC "Verified & Active" hone ke baad bhi
-        // doctor patients ko bookable nahi dikh raha tha — Doctor.available field
-        // kabhi kisi jagah se KYC status ke saath update hi nahi ho raha tha.
-        syncDoctorAvailability(bank, mapped);
-    }
-
-    // KYC ACTIVATED → doctor turant available/bookable ho jaata hai.
-    // Kabhi agar dobara REJECTED/NEEDS_CLARIFICATION/PENDING mein chala jaaye
-    // (e.g. bank details update karte waqt kuch fail ho gaya), to available
-    // false kar do — taaki patient aise doctor ko book na kar paaye jiska
-    // payout account abhi kaam nahi kar raha.
-    private void syncDoctorAvailability(BankDetails bank, KycStatus status) {
-        Doctor doctor = bank.getDoctor();
-        if (doctor == null) return;
-
-        boolean shouldBeAvailable = (status == KycStatus.ACTIVATED);
-        if (!java.util.Objects.equals(doctor.getAvailable(), shouldBeAvailable)) {
-            doctor.setAvailable(shouldBeAvailable);
-            doctorRepository.save(doctor);
-            log.info("[Bank KYC] Doctor.available synced — doctorId={}, kycStatus={}, available={}",
-                    doctor.getId(), status, shouldBeAvailable);
-        }
     }
 
     private KycStatus mapStatus(String s) {
