@@ -17,7 +17,6 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
-import enums.KycStatus;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -168,7 +167,7 @@ public class DoctorService {
     // booking accept hoke bhi payment doctor ke account mein split nahi ho payega.
     private boolean isKycActivated(Long doctorId) {
         return bankDetailsRepository.findByDoctorId(doctorId)
-                .map(bd -> bd.getKycStatus() == KycStatus.ACTIVATED)
+                .map(bd -> bd.getKycStatus() == enums.KycStatus.ACTIVATED)
                 .orElse(false);
     }
 
