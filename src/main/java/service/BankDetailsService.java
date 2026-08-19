@@ -17,6 +17,8 @@ import repository.BankDetailsRepository;
 import repository.DoctorRepository;
 
 import java.time.LocalDateTime;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -26,6 +28,17 @@ public class BankDetailsService {
     private final BankDetailsRepository bankDetailsRepository;
     private final DoctorRepository doctorRepository;
     private final RazorpayService razorpayService;
+
+    // Razorpay's "email already exists" conflict error embeds the orphaned
+    // account's ID in the message text itself, e.g.:
+    //   "Merchant email already exists for account - Sx7FApHFQLihjq"
+    // This happens when an earlier attempt created a Razorpay linked account
+    // but our local DB lost track of its ID before saving (crash, timeout,
+    // etc.). We use this to recover automatically instead of asking the
+    // doctor to resubmit — resubmitting would just hit the same conflict
+    // again forever, since the email is deterministic (doctorId-based).
+    private static final Pattern ACCOUNT_CONFLICT_PATTERN =
+            Pattern.compile("account\\s*-\\s*([A-Za-z0-9_]+)");
 
     // ─────────────────────────────────────────────────────────────────────────
     // Razorpay Route — Bank-only KYC flow (NO PAN / NO Stakeholder)
@@ -109,13 +122,27 @@ public class BankDetailsService {
                     doctor.getId(), msg);
 
             if (msg.toLowerCase().contains("email already exists")) {
-                bank.setRazorpayAccountId(null);
-                bank.setRazorpayProductId(null);
-                bank.setRouteProductRequested(false);
-                bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
-                bank.setKycMessage("Email conflict hua Razorpay mein ("
-                        + buildRazorpayRouteEmail(doctor)
-                        + "). Bank details dobara submit karein — naya account banega.");
+                // Try to recover the orphaned account ID from Razorpay's own
+                // error message instead of dead-ending in a resubmit loop.
+                String recoveredAccountId = extractAccountIdFromConflictMessage(msg);
+                if (recoveredAccountId != null) {
+                    bank.setRazorpayAccountId(recoveredAccountId);
+                    bank.setRazorpayProductId(null);
+                    bank.setRouteProductRequested(false);
+                    bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
+                    bank.setKycMessage("Aapka Razorpay account pehle se maujood tha — use link kar diya gaya hai. "
+                            + "'Bank details update karo' ek baar aur dabayein taaki setup complete ho jaaye.");
+                    log.info("[Bank KYC] Recovered orphaned Razorpay account {} for doctorId={}",
+                            recoveredAccountId, doctor.getId());
+                } else {
+                    bank.setRazorpayAccountId(null);
+                    bank.setRazorpayProductId(null);
+                    bank.setRouteProductRequested(false);
+                    bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
+                    bank.setKycMessage("Email conflict hua Razorpay mein ("
+                            + buildRazorpayRouteEmail(doctor)
+                            + "). Support ko contact karein — automatic recovery nahi ho paayi.");
+                }
 
             } else if (msg.toLowerCase().contains("does not exist")) {
                 bank.setRazorpayAccountId(null);
@@ -213,6 +240,11 @@ public class BankDetailsService {
         }
         throw new exception.BadRequestException(
                 "Razorpay product ID nahi mili — bank details dobara submit karein.");
+    }
+
+    private String extractAccountIdFromConflictMessage(String msg) {
+        Matcher m = ACCOUNT_CONFLICT_PATTERN.matcher(msg);
+        return m.find() ? m.group(1) : null;
     }
 
     private String buildRazorpayRouteEmail(Doctor doctor) {
