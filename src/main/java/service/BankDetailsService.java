@@ -30,6 +30,10 @@ public class BankDetailsService {
     private final BankDetailsRepository bankDetailsRepository;
     private final DoctorRepository doctorRepository;
     private final RazorpayService razorpayService;
+    // Separate bean/transaction — see BankDetailsRecoveryPersister for why this is
+    // needed instead of just calling bankDetailsRepository.save() directly on the
+    // failure path here.
+    private final BankDetailsRecoveryPersister recoveryPersister;
 
     private static final Pattern ACCOUNT_CONFLICT_PATTERN =
             Pattern.compile("account\\s*-\\s*([A-Za-z0-9_]+)");
@@ -103,18 +107,20 @@ public class BankDetailsService {
             String msg = e.getMessage() != null ? e.getMessage() : "";
             log.error("[Bank KYC] submitBankDetails FAILED — doctorId={}, msg={}", doctor.getId(), msg);
             String userMessage = handleFailureAndBuildMessage(doctor, bank, msg);
-            bankDetailsRepository.save(bank);
             syncDoctorAvailability(doctor, bank.getKycStatus());
-            // Throw instead of returning 200 with a hidden failure — the UI must show
-            // this as a real error, not a false "success".
+            // REQUIRES_NEW: commits immediately, in its own transaction, so this
+            // survives the BadRequestException we're about to throw below (which would
+            // otherwise roll back this whole @Transactional method — including any
+            // save() called from inside it).
+            recoveryPersister.persist(bank);
             throw new BadRequestException(userMessage);
 
         } catch (Exception e) {
             log.error("[Bank KYC] submitBankDetails FAILED (unexpected) — doctorId={}", doctor.getId(), e);
             bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
             bank.setKycMessage("Razorpay KYC failed: " + e.getMessage());
-            bankDetailsRepository.save(bank);
             syncDoctorAvailability(doctor, bank.getKycStatus());
+            recoveryPersister.persist(bank);
             throw new BadRequestException("Bank KYC submit fail ho gaya: " + e.getMessage());
         }
     }
@@ -123,7 +129,11 @@ public class BankDetailsService {
     private String handleFailureAndBuildMessage(Doctor doctor, BankDetails bank, String msg) {
         String lower = msg.toLowerCase();
 
-        if (lower.contains("email already exists")) {
+        // Razorpay returns this shape for BOTH email and phone conflicts
+        // ("Merchant email already exists..." / "Merchant phone already exists...")
+        // — the message always ends with "for account - {id}", so we recover the
+        // same way regardless of which field conflicted.
+        if (lower.contains("already exists")) {
             String recoveredAccountId = extractAccountIdFromConflictMessage(msg);
             if (recoveredAccountId != null) {
                 bank.setRazorpayAccountId(recoveredAccountId);
@@ -138,8 +148,8 @@ public class BankDetailsService {
             bank.setRazorpayProductId(null);
             bank.setRouteProductRequested(false);
             bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
-            bank.setKycMessage("Email conflict — support contact karein.");
-            return "Razorpay email conflict — support ko contact karein.";
+            bank.setKycMessage("Razorpay conflict — support contact karein.");
+            return "Razorpay account conflict — support ko contact karein.";
         }
 
         if (lower.contains("does not exist")) {
@@ -148,8 +158,8 @@ public class BankDetailsService {
             bank.setRouteProductRequested(false);
             bank.setKycStatus(KycStatus.NEEDS_CLARIFICATION);
             bank.setKycMessage("Purani Razorpay linked account ab valid nahi hai — clear kar di gayi.");
-            return "Purani Razorpay account ab valid nahi hai (shayad API keys rotate hone ki wajah se). "
-                    + "Reset kar di gayi hai — 'Bank details update karo' ek baar aur dabayein taaki naya account bane.";
+            return "Purani Razorpay account ab valid nahi hai. Reset kar di gayi hai — "
+                    + "'Bank details update karo' ek baar aur dabayein taaki naya account bane.";
         }
 
         if (lower.contains("product id nahi mili")) {
@@ -212,7 +222,7 @@ public class BankDetailsService {
                     bank.setKycMessage("Status refresh fail: " + e.getMessage());
                 }
                 syncDoctorAvailability(doctor, bank.getKycStatus());
-                bankDetailsRepository.save(bank);
+                recoveryPersister.persist(bank);
                 throw e;
             }
             bankDetailsRepository.save(bank);
@@ -236,8 +246,6 @@ public class BankDetailsService {
         return m.find() ? m.group(1) : null;
     }
 
-    // Random suffix — prevents retries from colliding with an old dead/orphaned
-    // account under the same doctor (e.g. after a Razorpay key rotation).
     private String buildRazorpayRouteEmail(Doctor doctor) {
         String email = doctor.getUser().getEmail();
         int at = email.indexOf('@');
