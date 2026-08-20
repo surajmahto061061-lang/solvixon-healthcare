@@ -84,45 +84,48 @@ public class SecurityConfig {
 
             .authorizeHttpRequests(auth -> auth
 
-                // ── Fully public endpoints ──────────────────────────────────────
-                .requestMatchers(
-                    // Auth
-                    "/api/auth/register",
-                    "/api/auth/login",
-                    "/api/auth/refresh",
-                    "/api/auth/logout",
-                    "/api/auth/health",
+            		.requestMatchers(
+            			    // Auth
+            			    "/api/auth/register",
+            			    "/api/auth/login",
+            			    "/api/auth/refresh",
+            			    "/api/auth/logout",
+            			    "/api/auth/health",
 
-                    // Doctor discovery
-                    "/api/doctors/search",
-                    "/api/doctors/nearby",
-                    "/api/doctors/specializations",
-                    "/api/doctors/{id:[0-9]+}",
-                    "/api/doctors/{id:[0-9]+}/location",
-                    "/api/doctors/{id:[0-9]+}/slots",
-                    "/api/doctors/{id:[0-9]+}/clinics",
+            			    // Doctor discovery
+            			    "/api/doctors/search",
+            			    "/api/doctors/nearby",
+            			    "/api/doctors/specializations",
+            			    "/api/doctors/{id:[0-9]+}",
+            			    "/api/doctors/{id:[0-9]+}/location",
+            			    "/api/doctors/{id:[0-9]+}/slots",
+            			    "/api/doctors/{id:[0-9]+}/clinics",
 
-                    // Slots
-                    "/api/slots/**",
+            			    // Slots
+            			    "/api/slots/**",
 
-                    // Ambulance — public subset only
-                    "/api/ambulance/available",
-                    "/api/ambulance/nearest",
-                    "/api/ambulance/{id}",
-                    "/api/ambulance/location/{ambulanceId}",
+            			    // Ambulance — public subset only
+            			    "/api/ambulance/available",
+            			    "/api/ambulance/nearest",
+            			    "/api/ambulance/{id}",
+            			    "/api/ambulance/location/{ambulanceId}",
 
-                    // Notification health check
-                    "/api/notifications/status",
+            			    // Notification health check
+            			    "/api/notifications/status",
 
-                    // Guest booking + webhooks + QR
-                    "/api/public/**",
+            			    // Guest booking + webhooks + QR
+            			    "/api/public/**",
 
-                    // WebSocket handshake
-                    "/ws/**",
+            			    // Razorpay webhook — verified via X-Razorpay-Signature inside the
+            			    // controller itself, not JWT, so it can't require a Bearer token.
+            			    "/api/payments/webhook",
 
-                    // Uploaded profile pictures — publicly viewable (jaise koi bhi normal image URL)
-                    "/uploads/**"
-                ).permitAll()
+            			    // WebSocket handshake
+            			    "/ws/**",
+
+            			    // Uploaded profile pictures — publicly viewable (jaise koi bhi normal image URL)
+            			    "/uploads/**"
+            			).permitAll()
 
                 // ── ADMIN-only ──────────────────────────────────────────────────
                 .requestMatchers(
