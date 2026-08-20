@@ -305,6 +305,7 @@ public class BankDetailsService {
                 .kycStatus(bank.getKycStatus() != null ? bank.getKycStatus().name() : KycStatus.NOT_STARTED.name())
                 .kycMessage(bank.getKycMessage())
                 .kycUpdatedAt(bank.getKycUpdatedAt())
+                .doctorAvailable(bank.getDoctor() != null ? bank.getDoctor().getAvailable() : null)
                 .build();
     }
 }

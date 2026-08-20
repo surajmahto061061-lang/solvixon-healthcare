@@ -22,4 +22,10 @@ public class BankDetailsResponse {
     private String kycStatus;      // NOT_STARTED / PENDING / NEEDS_CLARIFICATION / ACTIVATED / REJECTED
     private String kycMessage;
     private LocalDateTime kycUpdatedAt;
+
+    // Doctor's current availability, synced with kycStatus (ACTIVATED = available).
+    // Sent here so the frontend can update the dashboard's Available/Unavailable
+    // toggle straight from this response, without a separate profile refetch —
+    // that extra fetch was why the toggle used to only update after a manual reload.
+    private Boolean doctorAvailable;
 }
