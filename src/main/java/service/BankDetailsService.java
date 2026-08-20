@@ -30,9 +30,6 @@ public class BankDetailsService {
     private final BankDetailsRepository bankDetailsRepository;
     private final DoctorRepository doctorRepository;
     private final RazorpayService razorpayService;
-    // Separate bean/transaction — see BankDetailsRecoveryPersister for why this is
-    // needed instead of just calling bankDetailsRepository.save() directly on the
-    // failure path here.
     private final BankDetailsRecoveryPersister recoveryPersister;
 
     private static final Pattern ACCOUNT_CONFLICT_PATTERN =
@@ -108,10 +105,6 @@ public class BankDetailsService {
             log.error("[Bank KYC] submitBankDetails FAILED — doctorId={}, msg={}", doctor.getId(), msg);
             String userMessage = handleFailureAndBuildMessage(doctor, bank, msg);
             syncDoctorAvailability(doctor, bank.getKycStatus());
-            // REQUIRES_NEW: commits immediately, in its own transaction, so this
-            // survives the BadRequestException we're about to throw below (which would
-            // otherwise roll back this whole @Transactional method — including any
-            // save() called from inside it).
             recoveryPersister.persist(bank);
             throw new BadRequestException(userMessage);
 
@@ -129,10 +122,6 @@ public class BankDetailsService {
     private String handleFailureAndBuildMessage(Doctor doctor, BankDetails bank, String msg) {
         String lower = msg.toLowerCase();
 
-        // Razorpay returns this shape for BOTH email and phone conflicts
-        // ("Merchant email already exists..." / "Merchant phone already exists...")
-        // — the message always ends with "for account - {id}", so we recover the
-        // same way regardless of which field conflicted.
         if (lower.contains("already exists")) {
             String recoveredAccountId = extractAccountIdFromConflictMessage(msg);
             if (recoveredAccountId != null) {
@@ -276,6 +265,9 @@ public class BankDetailsService {
         }
     }
 
+    // Called by RazorpayWebhookController for account.* events — keeps the
+    // status-mapping AND the availability-sync in one place, so the doctor's
+    // Available toggle updates automatically when Razorpay approves KYC via webhook.
     @Transactional
     public void applyKycStatusFromWebhook(String razorpayAccountId, String rawStatus) {
         bankDetailsRepository.findByRazorpayAccountId(razorpayAccountId).ifPresent(bank -> {
