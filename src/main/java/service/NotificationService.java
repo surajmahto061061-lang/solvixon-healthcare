@@ -74,4 +74,45 @@ public class NotificationService {
     public String getStatus() {
         return "Notification Service is UP";
     }
+
+    // ─── Booking payment-success ke baad confirmation email ─────────────────
+    // BookingService ke dono flows (QR/guest + logged-in) se call hota hai,
+    // appointment CONFIRMED hone ke turant baad.
+    public void sendBookingConfirmation(Long userId, String patientName, String email,
+                                         String doctorName, java.time.LocalDate appointmentDate,
+                                         java.time.LocalTime startTime, int tokenNumber,
+                                         double amountPaid) {
+        if (email == null || email.isBlank()) {
+            // Guest booking mein email optional hai (sirf phone bhi chal jaata hai) —
+            // is case mein silently skip karo, SMS/WhatsApp reminder alag se chalta hai.
+            log.info("Booking confirmation email skip \u2014 patient email nahi hai (token #{})", tokenNumber);
+            return;
+        }
+
+        String formattedDate = appointmentDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"));
+        String formattedTime = startTime.format(java.time.format.DateTimeFormatter.ofPattern("hh:mm a"));
+
+        String subject = "Appointment Confirmed \u2014 Token #" + tokenNumber;
+        String message = String.format(
+                "Namaste %s,%n%n" +
+                "Aapki appointment successfully confirm ho gayi hai. Details neeche hain:%n%n" +
+                "Doctor:        Dr. %s%n" +
+                "Date:          %s%n" +
+                "Time:          %s%n" +
+                "Token Number:  %d%n" +
+                "Amount Paid:   Rs. %.2f%n%n" +
+                "Kripya apne token number/time se thoda pehle clinic pahunch jaayein.%n%n" +
+                "Dhanyavaad,%n" +
+                "MediConnect Team",
+                patientName, doctorName, formattedDate, formattedTime, tokenNumber, amountPaid);
+
+        NotificationRequest request = new NotificationRequest();
+        request.setUserId(userId);
+        request.setEmail(email);
+        request.setSubject(subject);
+        request.setMessage(message);
+        request.setType("EMAIL");
+        request.setChannel("EMAIL");
+        sendNotification(request);
+    }
 }
