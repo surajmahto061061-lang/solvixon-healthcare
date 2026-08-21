@@ -58,10 +58,9 @@ public class AuthService {
                     .consultationFee(request.getConsultationFee())
                     .qualification(request.getQualification() != null ? request.getQualification() : request.getHospital())
                     .bio(request.getBio())
-                    // Registration ke turant baad doctor UNAVAILABLE — jab tak bank
-                    // KYC (Razorpay Route) ACTIVATE nahi ho jaata (dekho
-                    // BankDetailsService.syncDoctorAvailability), doctor patient
-                    // search/booking me nahi dikhna chahiye.
+                    // Doctor tabhi "available" (bookable) hona chahiye jab uska bank/KYC
+                    // Razorpay par ACTIVATED ho — isliye register hote hi false rakha ja raha hai.
+                    // Isko true BankDetailsService.applyStatus() automatically karega jab KYC activate hoga.
                     .available(false)
                     .build();
             doctorRepository.save(doctor);

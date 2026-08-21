@@ -3,7 +3,6 @@ package config;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import security.JwtAuthenticationFilter;
-import org.springframework.web.cors.CorsConfigurationSource;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,7 +19,8 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.firewall.HttpFirewall;
 import org.springframework.security.web.firewall.StrictHttpFirewall;
-
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.http.HttpMethod;
 
 import java.util.Map;
 
@@ -47,13 +47,16 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-    	http
-        // ── FIX: wire CORS into Spring Security's own filter chain so preflight
-        // (OPTIONS) requests get handled correctly BEFORE authorization checks run ──
-        .cors(cors -> cors.configurationSource(corsConfigurationSource))
+        http
+            // ── FIX 0 (NEW): CORS ko Spring Security ke apne filter chain ke andar
+            // wire karo — is se CORS headers hamesha auth check se PEHLE lag jaate hain,
+            // chahe request 401/403 mein hi kyun na reject ho. Ye woh missing link tha
+            // jiski wajah se protected endpoints (booking verify, profile/me, bank-details/me)
+            // par CORS silently fail hota tha aur frontend "processing" mein atka reh jaata.
+            .cors(cors -> cors.configurationSource(corsConfigurationSource))
 
-        // ── FIX 2: Disable CSRF (stateless JWT — no cookie session to protect) ──
-        .csrf(csrf -> csrf.disable())
+            // ── FIX 2: Disable CSRF (stateless JWT — no cookie session to protect) ──
+            .csrf(csrf -> csrf.disable())
 
             // ── FIX 3: Stateless sessions — no HttpSession, no jsessionid ever ────
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -84,48 +87,50 @@ public class SecurityConfig {
 
             .authorizeHttpRequests(auth -> auth
 
-            		.requestMatchers(
-            			    // Auth
-            			    "/api/auth/register",
-            			    "/api/auth/login",
-            			    "/api/auth/refresh",
-            			    "/api/auth/logout",
-            			    "/api/auth/health",
+                // ── FIX (NEW): OPTIONS preflight kabhi bhi auth check se block nahi hona
+                // chahiye — browser preflight mein Authorization header kabhi nahi bhejta,
+                // isliye ye hamesha permitAll rehna chahiye, protected route ho ya na ho.
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
-            			    // Doctor discovery
-            			    "/api/doctors/search",
-            			    "/api/doctors/nearby",
-            			    "/api/doctors/specializations",
-            			    "/api/doctors/{id:[0-9]+}",
-            			    "/api/doctors/{id:[0-9]+}/location",
-            			    "/api/doctors/{id:[0-9]+}/slots",
-            			    "/api/doctors/{id:[0-9]+}/clinics",
+                // ── Fully public endpoints ──────────────────────────────────────
+                .requestMatchers(
+                    // Auth
+                    "/api/auth/register",
+                    "/api/auth/login",
+                    "/api/auth/refresh",
+                    "/api/auth/logout",
+                    "/api/auth/health",
 
-            			    // Slots
-            			    "/api/slots/**",
+                    // Doctor discovery
+                    "/api/doctors/search",
+                    "/api/doctors/nearby",
+                    "/api/doctors/specializations",
+                    "/api/doctors/{id:[0-9]+}",
+                    "/api/doctors/{id:[0-9]+}/location",
+                    "/api/doctors/{id:[0-9]+}/slots",
+                    "/api/doctors/{id:[0-9]+}/clinics",
 
-            			    // Ambulance — public subset only
-            			    "/api/ambulance/available",
-            			    "/api/ambulance/nearest",
-            			    "/api/ambulance/{id}",
-            			    "/api/ambulance/location/{ambulanceId}",
+                    // Slots
+                    "/api/slots/**",
 
-            			    // Notification health check
-            			    "/api/notifications/status",
+                    // Ambulance — public subset only
+                    "/api/ambulance/available",
+                    "/api/ambulance/nearest",
+                    "/api/ambulance/{id}",
+                    "/api/ambulance/location/{ambulanceId}",
 
-            			    // Guest booking + webhooks + QR
-            			    "/api/public/**",
+                    // Notification health check
+                    "/api/notifications/status",
 
-            			    // Razorpay webhook — verified via X-Razorpay-Signature inside the
-            			    // controller itself, not JWT, so it can't require a Bearer token.
-            			    "/api/payments/webhook",
+                    // Guest booking + webhooks + QR
+                    "/api/public/**",
 
-            			    // WebSocket handshake
-            			    "/ws/**",
+                    // WebSocket handshake
+                    "/ws/**",
 
-            			    // Uploaded profile pictures — publicly viewable (jaise koi bhi normal image URL)
-            			    "/uploads/**"
-            			).permitAll()
+                    // Uploaded profile pictures — publicly viewable (jaise koi bhi normal image URL)
+                    "/uploads/**"
+                ).permitAll()
 
                 // ── ADMIN-only ──────────────────────────────────────────────────
                 .requestMatchers(
