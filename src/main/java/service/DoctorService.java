@@ -46,6 +46,8 @@ public class DoctorService {
                 .experienceYears(request.getExperienceYears())
                 .bio(request.getBio())
                 .consultationFee(request.getConsultationFee())
+                // Yahan bhi false hi rahega — availability ab sirf KYC activation se control
+                // hoti hai (dekho BankDetailsService.applyStatus()), yahan hardcode nahi karna.
                 .available(false)
                 .build();
 
@@ -187,6 +189,10 @@ public class DoctorService {
                 .bio(doctor.getBio())
                 .consultationFee(doctor.getConsultationFee())
                 .available(doctor.getAvailable())
+                // FIX: ye field pehle kabhi set hi nahi hoti thi (hamesha null jaata tha),
+                // isliye frontend hamesha "KYC Pending" dikhata tha — chahe KYC ACTIVATED
+                // ho ya doctor already available ho.
+                .kycActivated(isKycActivated(doctor))
                 .approvalStatus(doctor.getUser().getApprovalStatus().name())
                 .latitude(doctor.getLatitude())
                 .longitude(doctor.getLongitude())
@@ -214,11 +220,24 @@ public class DoctorService {
                 .experienceYears(doctor.getExperienceYears())
                 .consultationFee(doctor.getConsultationFee())
                 .available(doctor.getAvailable())
+                // FIX: ye field pehle kabhi set hi nahi hoti thi (hamesha null jaata tha),
+                // isliye public /doctors listing par har doctor hamesha "KYC Pending"
+                // dikhta tha — chahe KYC ACTIVATED ho ya doctor already available ho.
+                .kycActivated(isKycActivated(doctor))
                 .latitude(doctor.getLatitude())
                 .longitude(doctor.getLongitude())
                 .distanceKm(distanceKm)
                 .profileImageUrl(doctor.getUser().getProfileImageUrl())
                 .build();
+    }
+
+    // Doctor.available already KYC ke saath sync hota hai (BankDetailsService),
+    // lekin frontend ko explicit KYC-activated flag bhi chahiye (available=false
+    // ka matlab "doctor ne khud OFF kiya" bhi ho sakta hai, sirf "KYC pending"
+    // nahi) — isliye bankDetails.kycStatus se seedha nikal rahe hain.
+    private boolean isKycActivated(Doctor doctor) {
+        return doctor.getBankDetails() != null
+                && doctor.getBankDetails().getKycStatus() == KycStatus.ACTIVATED;
     }
 
     public dto.response.DoctorLocationResponse getDoctorLocation(Long doctorId) {
