@@ -8,14 +8,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import entity.Appointment;
-import entity.BankDetails;
 import enums.AppointmentStatus;
-import enums.KycStatus;
 import repository.AppointmentRepository;
-import repository.BankDetailsRepository;
 import service.RazorpayService;
-
-import java.time.LocalDateTime;
 
 // Razorpay Dashboard > Account & Settings > Webhooks me ye URL register karein:
 //   https://<aapka-domain>/api/public/webhooks/razorpay
@@ -29,7 +24,6 @@ public class RazorpayWebhookController {
 
 	    private final RazorpayService razorpayService;
 	    private final AppointmentRepository appointmentRepository;
-	    private final BankDetailsRepository bankDetailsRepository;
 	    private final service.BankDetailsService bankDetailsService;
 
     @PostMapping("/webhook")
@@ -67,20 +61,15 @@ public class RazorpayWebhookController {
             String accountId = account.optString("id");
             String status = account.optString("status",
                     account.optString("activation_status", ""));
-            bankDetailsRepository.findByRazorpayAccountId(accountId).ifPresent(bank -> {
-                KycStatus mapped = switch (status.toLowerCase()) {
-                    case "activated" -> KycStatus.ACTIVATED;
-                    case "rejected" -> KycStatus.REJECTED;
-                    case "needs_clarification" -> KycStatus.NEEDS_CLARIFICATION;
-                    default -> KycStatus.PENDING;
-                };
-                bank.setKycStatus(mapped);
-                bank.setKycMessage(status);
-                bank.setKycUpdatedAt(LocalDateTime.now());
-                bankDetailsRepository.save(bank);
-                log.info("[Razorpay Webhook] account {} -> status={}, mapped={}", accountId, status, mapped);
-            });
-        
+
+            // FIX: Pehle yahan status seedha bank par set/save ho raha tha, aur
+            // Doctor.available kabhi sync nahi hota tha is path se — matlab webhook
+            // se aayi KYC activation par doctor bookable hi nahi banta tha. Ab
+            // BankDetailsService ka centralized method use ho raha hai (wahi jo
+            // manual submit/refresh path use karta hai), taaki availability sync
+            // yahan bhi ho.
+            bankDetailsService.applyWebhookAccountStatus(accountId, status);
+
         }
 
         return ResponseEntity.ok("ok");

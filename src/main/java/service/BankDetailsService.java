@@ -203,6 +203,26 @@ public class BankDetailsService {
         return toResponse(bank);
     }
 
+    // Webhook (RazorpayWebhookController) se account.* events ke liye —
+    // taaki webhook path bhi WAHI status-mapping aur Doctor.available sync
+    // use kare jo manual submit/refresh path use karta hai. Pehle webhook apna
+    // status-mapping duplicate karta tha aur syncDoctorAvailability() ko kabhi
+    // call hi nahi karta tha — matlab agar KYC status sirf webhook se activate
+    // hota (manual "refresh" button dabaye bina), to doctor availability sync
+    // hi nahi hoti thi.
+    @Transactional
+    public void applyWebhookAccountStatus(String razorpayAccountId, String rawStatus) {
+        bankDetailsRepository.findByRazorpayAccountId(razorpayAccountId).ifPresent(bank -> {
+            KycStatus mapped = mapStatus(rawStatus);
+            bank.setKycStatus(mapped);
+            bank.setKycMessage(rawStatus);
+            bank.setKycUpdatedAt(LocalDateTime.now());
+            bankDetailsRepository.save(bank);
+            syncDoctorAvailability(bank, mapped);
+            log.info("[Razorpay Webhook] account {} -> status={}, mapped={}", razorpayAccountId, rawStatus, mapped);
+        });
+    }
+
     private String recoverProductId(String accountId) {
         JSONObject resp = razorpayService.fetchAccountProducts(accountId);
         if (resp.has("items")) {

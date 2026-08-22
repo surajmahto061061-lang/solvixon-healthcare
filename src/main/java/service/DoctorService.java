@@ -17,6 +17,7 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
+import enums.KycStatus;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -45,8 +46,6 @@ public class DoctorService {
                 .experienceYears(request.getExperienceYears())
                 .bio(request.getBio())
                 .consultationFee(request.getConsultationFee())
-                // Yahan bhi false hi rahega — availability ab sirf KYC activation se control
-                // hoti hai (dekho BankDetailsService.applyStatus()), yahan hardcode nahi karna.
                 .available(false)
                 .build();
 
@@ -140,6 +139,19 @@ public class DoctorService {
         Boolean current = doctor.getAvailable();
         if (current == null) current = false;
         Boolean newValue = !current;
+
+        // KYC GATE: doctor sirf tabhi Available ho sakta hai jab bank KYC ACTIVATED
+        // ho (Razorpay Route se payment split ke liye chahiye). Unavailable karne
+        // (newValue=false) par koi restriction nahi — wo hamesha allowed hai.
+        if (newValue) {
+            KycStatus kycStatus = doctor.getBankDetails() != null ? doctor.getBankDetails().getKycStatus() : null;
+            if (kycStatus != KycStatus.ACTIVATED) {
+                throw new BadRequestException(
+                        "Available hone se pehle Bank KYC complete aur ACTIVATED hona zaroori hai. "
+                                + "Current status: " + (kycStatus != null ? kycStatus : "NOT_SUBMITTED"));
+            }
+        }
+
         // Direct JPQL UPDATE — bypasses Hibernate dirty checking issues
         int updated = doctorRepository.updateAvailabilityByUserId(userId, newValue);
         if (updated == 0) {

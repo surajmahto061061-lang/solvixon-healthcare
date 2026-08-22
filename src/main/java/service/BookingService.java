@@ -162,6 +162,25 @@ public class BookingService {
         // person, and we should never merge a new person into someone else's account
         // just because they happened to type the same (or a stranger's) email.
         return userRepository.findFirstByPhoneAndRoleOrderByIdDesc(phone, Role.PATIENT)
+                .map(existing -> {
+                    // FIX: pehle yahan existing user waise hi return ho jaata tha — agar
+                    // wahi phone number kisi purani booking mein "Sunny" naam se save hua
+                    // tha, to har naye naam se booking karne par bhi doctor dashboard par
+                    // hamesha "Sunny" hi dikhta tha, kyunki naya typed naam kabhi save hi
+                    // nahi hota. Ab agar ye ek GUEST record hai (registered/logged-in
+                    // account nahi), to latest typed naam se update kar dete hain — taaki
+                    // dashboard hamesha us booking ka sahi/latest naam dikhaye. Registered
+                    // (non-guest) accounts ka naam yahan se kabhi overwrite nahi karte —
+                    // wo unki apni profile hai, kisi guest-booking form se change nahi hona
+                    // chahiye.
+                    if (Boolean.TRUE.equals(existing.isGuest())
+                            && name != null && !name.isBlank()
+                            && !name.equals(existing.getName())) {
+                        existing.setName(name);
+                        userRepository.save(existing);
+                    }
+                    return existing;
+                })
                 .orElseGet(() -> {
                     // Only use the given email if it's not already taken by a DIFFERENT
                     // person — reusing an unrelated existing user's email here would be
