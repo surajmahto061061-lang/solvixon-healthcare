@@ -57,6 +57,7 @@ public class BookingService {
     private final PasswordEncoder passwordEncoder;
     private final RazorpayService razorpayService;
     private final NotificationService notificationService;
+    private final Sms8Service sms8Service;
 
     public AppointmentResponse bookAppointment(Long patientId, AppointmentRequest request) {
         DoctorSlot slot = slotRepository.findById(request.getSlotId())
@@ -349,6 +350,15 @@ public class BookingService {
                 doctor.getUser().getName(), slot.getDate(), slot.getStartTime(),
                 tokenNumber, totalFee);
 
+        // Appointment CONFIRMED ho chuki hai (upar save ho chuka) — ab SMS bhejo.
+        // Ye call save/appointment-status ke BAAD hai, isliye SMS fail hone ka
+        // appointment par koi asar nahi padta (Sms8Service khud bhi exception
+        // kabhi upar throw nahi karta, sirf log karta hai).
+        sms8Service.sendAppointmentConfirmationSms(
+                patient.getPhone(),
+                buildConfirmationSmsText(doctor.getUser().getName(), slot.getDate(),
+                        slot.getStartTime(), tokenNumber, totalFee));
+
         return mapToAppointmentResponse(appointment);
     }
 
@@ -442,6 +452,14 @@ public class BookingService {
                 appointment.getAppointmentDate(), appointment.getStartTime(),
                 appointment.getTokenNumber() != null ? appointment.getTokenNumber() : 0,
                 appointment.getFee() != null ? appointment.getFee() : 0.0);
+
+        // Appointment CONFIRMED ho chuki hai (upar save ho chuka) — ab SMS bhejo.
+        sms8Service.sendAppointmentConfirmationSms(
+                appointment.getPatient().getPhone(),
+                buildConfirmationSmsText(appointment.getDoctor().getUser().getName(),
+                        appointment.getAppointmentDate(), appointment.getStartTime(),
+                        appointment.getTokenNumber() != null ? appointment.getTokenNumber() : 0,
+                        appointment.getFee() != null ? appointment.getFee() : 0.0));
 
         return mapToAppointmentResponse(appointment);
     }
@@ -646,5 +664,25 @@ public class BookingService {
                 .status(b.getStatus().name())
                 .requestedAt(b.getRequestedAt())
                 .build();
+    }
+
+    // ─── SMS8 confirmation SMS ka text banata hai — dono booking flows
+    // (guest/QR aur logged-in) isi ek jagah se format lete hain, taaki
+    // message hamesha consistent rahe. ───
+    private String buildConfirmationSmsText(String doctorName, LocalDate appointmentDate,
+                                             java.time.LocalTime startTime, int tokenNumber,
+                                             double amountPaid) {
+        String formattedDate = appointmentDate.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"));
+        String formattedTime = startTime.format(java.time.format.DateTimeFormatter.ofPattern("hh:mm a"));
+        return String.format(
+                "Doctor-Desk.in%n" +
+                "Appointment Confirmed%n" +
+                "Doctor: Dr. %s%n" +
+                "Date: %s%n" +
+                "Time: %s%n" +
+                "Token: #%d%n" +
+                "Amount Paid: Rs. %.0f%n" +
+                "Please arrive a few minutes before your appointment.",
+                doctorName, formattedDate, formattedTime, tokenNumber, amountPaid);
     }
 }
