@@ -71,6 +71,12 @@ public class BookingService {
         User patient = userRepository.findById(patientId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient not found"));
 
+        // FIX: tokenNumber pehle yahan kabhi set hi nahi hota tha (sirf guest/QR flow
+        // mein hota tha) — isliye logged-in patient ki booking mein SMS/email hamesha
+        // "Token: #0" dikhata tha. Same sequential per-doctor-per-day counter jo guest
+        // flow use karta hai, wahi yahan bhi laga diya.
+        int tokenNumber = (int) appointmentRepository.countByDoctorIdAndDate(doctor.getId(), slot.getDate()) + 1;
+
         Appointment appointment = Appointment.builder()
                 .patient(patient)
                 .doctor(doctor)
@@ -83,6 +89,7 @@ public class BookingService {
                 .platformFee(razorpayService.calculatePlatformFee(doctor.getConsultationFee()))
                 .fee(razorpayService.calculateTotalAmount(doctor.getConsultationFee()))
                 .notes(request.getNotes())
+                .tokenNumber(tokenNumber)
                 .build();
 
         appointmentRepository.save(appointment);
