@@ -1,69 +1,106 @@
 package service;
 
+import com.cloudinary.Cloudinary;
+import com.cloudinary.utils.ObjectUtils;
 import exception.BadRequestException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.util.List;
+import jakarta.annotation.PostConstruct;
+import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
-// Profile picture files ko local disk par store karta hai (S3/cloud storage
-// abhi configure nahi hai is project mein — production mein migrate kar sakte
-// hai isi interface ko rakh ke, sirf implementation badalni hogi).
+
 @Service
 @Slf4j
 public class FileStorageService {
 
-    @Value("${app.upload-dir:uploads}")
-    private String uploadDir;
+    @Value("${cloudinary.cloud-name}")
+    private String cloudName;
+
+    @Value("${cloudinary.api-key}")
+    private String apiKey;
+
+    @Value("${cloudinary.api-secret}")
+    private String apiSecret;
+
+    private Cloudinary cloudinary;
 
     private static final long MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024; // 5 MB
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
             "image/jpeg", "image/png", "image/webp"
     );
+    private static final String CLOUDINARY_FOLDER = "solvixon/profile-pictures";
+
+    @PostConstruct
+    public void init() {
+        cloudinary = new Cloudinary(ObjectUtils.asMap(
+                "cloud_name", cloudName,
+                "api_key", apiKey,
+                "api_secret", apiSecret,
+                "secure", true
+        ));
+    }
 
     /**
-     * Profile picture upload karta hai aur uska public-facing URL path return karta hai
-     * (e.g. "/uploads/profile-pictures/3f9a1c2b.jpg"). Actual file disk par
-     * {uploadDir}/profile-pictures/ mein save hoti hai.
+     * Profile picture Cloudinary par upload karta hai aur uska permanent
+     * public HTTPS URL return karta hai (e.g. "https://res.cloudinary.com/.../abc123.jpg").
      */
+    @SuppressWarnings("unchecked")
     public String storeProfileImage(MultipartFile file) {
         validate(file);
 
         try {
-            Path targetDir = Paths.get(uploadDir, "profile-pictures").toAbsolutePath().normalize();
-            Files.createDirectories(targetDir);
-
-            String extension = extractExtension(file.getOriginalFilename());
-            String filename = UUID.randomUUID().toString().replace("-", "") + extension;
-
-            Path targetFile = targetDir.resolve(filename);
-            Files.copy(file.getInputStream(), targetFile, StandardCopyOption.REPLACE_EXISTING);
-
-            return "/uploads/profile-pictures/" + filename;
-        } catch (IOException e) {
-            log.error("Profile picture save failed: {}", e.getMessage());
+            Map<String, Object> uploadResult = cloudinary.uploader().upload(
+                    file.getBytes(),
+                    ObjectUtils.asMap(
+                            "folder", CLOUDINARY_FOLDER,
+                            "resource_type", "image",
+                            // Auto-resize badi images ko bhi chhota kar deta hai upload ke waqt,
+                            // taaki storage/bandwidth zyada na lage
+                            "transformation", ObjectUtils.asMap(
+                                    "width", 500, "height", 500,
+                                    "crop", "limit", "quality", "auto"
+                            )
+                    )
+            );
+            String secureUrl = (String) uploadResult.get("secure_url");
+            log.info("Profile picture uploaded to Cloudinary: {}", secureUrl);
+            return secureUrl;
+        } catch (Exception e) {
+            log.error("Cloudinary upload failed: {}", e.getMessage());
             throw new BadRequestException("Photo upload fail ho gaya, dobara try karein");
         }
     }
 
-    /** Purani profile picture delete karo (agar exist karti ho) — errors ignore karo, kabhi bhi ye critical path nahi. */
-    public void deleteIfExists(String publicUrlPath) {
-        if (publicUrlPath == null || publicUrlPath.isBlank()) return;
+    /** Purani profile picture Cloudinary se delete karo — errors ignore karo, kabhi bhi critical path nahi. */
+    public void deleteIfExists(String publicUrl) {
+        if (publicUrl == null || publicUrl.isBlank() || !publicUrl.contains("cloudinary.com")) return;
         try {
-            String filename = publicUrlPath.substring(publicUrlPath.lastIndexOf('/') + 1);
-            Path file = Paths.get(uploadDir, "profile-pictures", filename).toAbsolutePath().normalize();
-            Files.deleteIfExists(file);
+            String publicId = extractPublicId(publicUrl);
+            if (publicId != null) {
+                cloudinary.uploader().destroy(publicId, ObjectUtils.emptyMap());
+            }
         } catch (Exception e) {
             log.warn("Purani profile picture delete nahi ho payi (ignore kar rahe hai): {}", e.getMessage());
+        }
+    }
+
+    // Cloudinary URL se public_id nikalta hai — e.g.
+    // ".../upload/v123456/solvixon/profile-pictures/abc123.jpg" -> "solvixon/profile-pictures/abc123"
+    private String extractPublicId(String url) {
+        try {
+            String afterUpload = url.substring(url.indexOf("/upload/") + "/upload/".length());
+            // version prefix (v1234567/) agar ho to hatao
+            if (afterUpload.matches("^v\\d+/.*")) {
+                afterUpload = afterUpload.substring(afterUpload.indexOf('/') + 1);
+            }
+            int dotIndex = afterUpload.lastIndexOf('.');
+            return dotIndex > 0 ? afterUpload.substring(0, dotIndex) : afterUpload;
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -78,13 +115,5 @@ public class FileStorageService {
         if (contentType == null || !ALLOWED_CONTENT_TYPES.contains(contentType.toLowerCase())) {
             throw new BadRequestException("Sirf JPG, PNG ya WEBP images allowed hain");
         }
-    }
-
-    private String extractExtension(String originalFilename) {
-        if (originalFilename == null || !originalFilename.contains(".")) return ".jpg";
-        String ext = originalFilename.substring(originalFilename.lastIndexOf('.')).toLowerCase();
-        // Sirf known-safe extensions allow karo — path traversal / weird filenames se bachne ke liye
-        List<String> allowed = List.of(".jpg", ".jpeg", ".png", ".webp");
-        return allowed.contains(ext) ? ext : ".jpg";
     }
 }
