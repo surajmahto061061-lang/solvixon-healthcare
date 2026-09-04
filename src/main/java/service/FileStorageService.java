@@ -36,10 +36,15 @@ public class FileStorageService {
 
     @PostConstruct
     public void init() {
+        // FIX: Railway (ya kisi bhi env var source) me value paste karte waqt
+        // accidentally trailing newline/space aa sakta hai (jaise "Doctor-desk\n")
+        // — isse Cloudinary URL banate waqt "Illegal character in path" error
+        // aata tha. .trim() se ye hamesha ke liye safe ho gaya, chahe Railway
+        // variable me kabhi phir se whitespace aa jaaye.
         cloudinary = new Cloudinary(ObjectUtils.asMap(
-                "cloud_name", cloudName,
-                "api_key", apiKey,
-                "api_secret", apiSecret,
+                "cloud_name", cloudName != null ? cloudName.trim() : null,
+                "api_key", apiKey != null ? apiKey.trim() : null,
+                "api_secret", apiSecret != null ? apiSecret.trim() : null,
                 "secure", true
         ));
     }
