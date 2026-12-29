@@ -35,6 +35,12 @@ public class AuthService {
         if (userRepository.existsByEmail(request.getEmail())) {
             throw new BadRequestException("Email already registered");
         }
+ 
+        String role = request.getRole() == null ? "" : request.getRole().trim().toUpperCase();
+        if (!role.equals("PATIENT") && !role.equals("DOCTOR")) {
+            throw new BadRequestException("Invalid role");
+        }
+
 
         User user = User.builder()
                 .name(request.getName())
@@ -58,9 +64,6 @@ public class AuthService {
                     .consultationFee(request.getConsultationFee())
                     .qualification(request.getQualification() != null ? request.getQualification() : request.getHospital())
                     .bio(request.getBio())
-                    // Doctor tabhi "available" (bookable) hona chahiye jab uska bank/KYC
-                    // Razorpay par ACTIVATED ho — isliye register hote hi false rakha ja raha hai.
-                    // Isko true BankDetailsService.applyStatus() automatically karega jab KYC activate hoga.
                     .available(false)
                     .build();
             doctorRepository.save(doctor);
@@ -131,9 +134,6 @@ public class AuthService {
         String newPictureUrl = fileStorageService.storeProfileImage(file);
         user.setProfileImageUrl(newPictureUrl);
         userRepository.save(user);
-
-        // Naya save safal hone ke BAAD hi purani delete karo — taaki agar naya
-        // upload beech mein fail ho jaaye, purani photo intact rahe
         fileStorageService.deleteIfExists(oldPictureUrl);
 
         return getProfile(userId);
@@ -158,6 +158,9 @@ public class AuthService {
 
         if (!passwordEncoder.matches(request.getOldPassword(), user.getPassword())) {
             throw new BadRequestException("Current password is incorrect");
+        }
+        if (!request.getNewPassword().equals(request.getConfirmPassword())) {
+            throw new BadRequestException("Passwords do not match");
         }
 
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));

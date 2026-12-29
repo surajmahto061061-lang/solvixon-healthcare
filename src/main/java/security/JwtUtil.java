@@ -29,6 +29,7 @@ public class JwtUtil {
 
     public String generateToken(Long userId, String email, String role) {
         Map<String, Object> claims = new HashMap<>();
+        claims.put("type", "access");
         claims.put("userId", userId);
         claims.put("role", role);
         return Jwts.builder()
@@ -42,6 +43,7 @@ public class JwtUtil {
 
     public String generateRefreshToken(String email) {
         return Jwts.builder()
+        		.claim("type", "refresh")
                 .setSubject(email)
                 .setIssuedAt(new Date())
                 .setExpiration(new Date(System.currentTimeMillis() + refreshExpiration))
@@ -80,6 +82,9 @@ public class JwtUtil {
         } catch (Exception e) {
             return false;
         }
+    }
+    public String extractType(String token) {
+        return extractAllClaims(token).get("type", String.class);
     }
 
     private boolean isTokenExpired(String token) {

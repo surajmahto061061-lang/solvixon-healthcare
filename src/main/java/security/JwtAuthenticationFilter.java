@@ -29,10 +29,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String path = request.getRequestURI();
 
-        // FIX: Public paths ke liye token processing skip karo completely.
-        // Agar token present bhi ho aur invalid bhi ho — public endpoints
-        // par authenticationEntryPoint fire nahi hona chahiye.
-        // SecurityConfig mein permitAll hai — filter bhi skip karo.
         if (isPublicPath(path)) {
             filterChain.doFilter(request, response);
             return;
@@ -47,7 +43,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String token = authHeader.substring(7);
 
-        if (!jwtUtil.isTokenValid(token)) {
+        if (!jwtUtil.isTokenValid(token) || !"access".equals(jwtUtil.extractType(token))) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -68,7 +64,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
-    // Public paths — token processing bilkul skip karo
     private boolean isPublicPath(String path) {
         return path.startsWith("/api/public/")
                 || path.equals("/api/auth/login")

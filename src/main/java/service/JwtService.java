@@ -3,6 +3,7 @@ package service;
 import org.springframework.stereotype.Service;
 
 import entity.User;
+import exception.UnauthorizedException;
 import lombok.RequiredArgsConstructor;
 import repository.UserRepository;
 import security.JwtUtil;
@@ -15,12 +16,20 @@ public class JwtService {
     private final UserRepository userRepository;
 
     public String refreshAccessToken(String refreshToken) {
-        if (!jwtUtil.isTokenValid(refreshToken)) {
-            throw new RuntimeException("Invalid refresh token");
+        // Sirf valid refresh token allowed, access token nahi
+        if (!jwtUtil.isTokenValid(refreshToken)
+                || !"refresh".equals(jwtUtil.extractType(refreshToken))) {
+            throw new UnauthorizedException("Invalid refresh token");
         }
+
         String email = jwtUtil.extractEmail(refreshToken);
         User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new RuntimeException("User not found"));
+                .orElseThrow(() -> new UnauthorizedException("Invalid refresh token"));
+
+        if (!user.isActive()) {
+            throw new UnauthorizedException("Account is deactivated");
+        }
+
         return jwtUtil.generateToken(user.getId(), user.getEmail(), user.getRole().name());
     }
 }
