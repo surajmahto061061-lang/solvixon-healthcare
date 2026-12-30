@@ -25,6 +25,7 @@ public class RazorpayWebhookController {
 	    private final RazorpayService razorpayService;
 	    private final AppointmentRepository appointmentRepository;
 	    private final service.BankDetailsService bankDetailsService;
+	    private final service.BookingService bookingService;
 
     @PostMapping("/webhook")
     public ResponseEntity<String> handleWebhook(
@@ -45,16 +46,20 @@ public class RazorpayWebhookController {
             String orderId = payment.optString("order_id");
             String paymentId = payment.optString("id");
 
-            appointmentRepository.findByRazorpayOrderId(orderId)
-                    .ifPresent(a -> {
-                        if (a.getStatus() == AppointmentStatus.PENDING_PAYMENT) {
-                            a.setStatus(AppointmentStatus.CONFIRMED);
-                            a.setPaymentId(paymentId);
-                            appointmentRepository.save(a);
-                            log.info("Webhook se appointment {} confirm ho gayi (payment {})", a.getId(), paymentId);
-                        }
-                    });
-
+            var existing = appointmentRepository.findByRazorpayOrderId(orderId);
+            try {
+                if (existing.isPresent()) {
+                    bookingService.confirmFromWebhook(existing.get().getId(), paymentId);
+                } else if (!orderId.isBlank()) {
+                    // Guest ne pay kiya par browser band ho gaya: yahan appointment banao
+                    var notes = razorpayService.fetchOrder(orderId).optJSONObject("notes");
+                    if (notes != null && notes.has("slotId")) {
+                        bookingService.createGuestAppointmentFromWebhook(orderId, paymentId);
+                    }
+                }
+            } catch (exception.BadRequestException e) {
+                log.error("Webhook booking fail, payment {} ka refund check karein: {}", paymentId, e.getMessage());
+            }
         } else if (eventType.startsWith("account.")) {
             // account.activated / account.under_review / account.needs_clarification / account.rejected
             JSONObject account = event.getJSONObject("payload").getJSONObject("account").getJSONObject("entity");

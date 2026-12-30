@@ -308,7 +308,20 @@ public class BookingService {
 
         // Never trust the client's slotId/patient fields for what was actually paid for —
         // re-read Razorpay's own copy of the order (set at creation, can't be tampered).
-        JSONObject order = razorpayService.fetchOrder(request.getRazorpayOrderId());
+
+        return createPaidGuestAppointment(
+                request.getRazorpayOrderId(), request.getRazorpayPaymentId(), request);
+    }
+
+    // Webhook: signature controller mein check ho chuka hai
+    @Transactional
+    public void createGuestAppointmentFromWebhook(String orderId, String paymentId) {
+        createPaidGuestAppointment(orderId, paymentId, new dto.request.GuestVerifyRequest());
+    }
+
+    private AppointmentResponse createPaidGuestAppointment(
+            String orderId, String paymentId, dto.request.GuestVerifyRequest request) {
+        JSONObject order = razorpayService.fetchOrder(orderId);
         JSONObject notes = order.optJSONObject("notes");
         if (notes == null || !notes.has("slotId")) {
             throw new BadRequestException("Order details nahi mile — support se contact karein");
@@ -322,7 +335,7 @@ public class BookingService {
         DoctorSlot slot = slotRepository.findByIdForUpdate(slotId)
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
 
-        var already = appointmentRepository.findByRazorpayOrderId(request.getRazorpayOrderId());
+        var already = appointmentRepository.findByRazorpayOrderId(orderId);
         if (already.isPresent()) {
             return mapToAppointmentResponse(already.get());
         }
@@ -331,7 +344,7 @@ public class BookingService {
             // Someone else grabbed this slot while this patient was paying. Refund them
             // in full immediately — they must not be charged for a slot they don't have.
             long amountInPaise = order.getLong("amount");
-            razorpayService.refundPayment(request.getRazorpayPaymentId(), amountInPaise);
+            razorpayService.refundPayment(paymentId, amountInPaise);
             throw new BadRequestException("Maaf kijiye, ye slot kisi aur ne book kar liya jab aap payment kar rahe the. "
                     + "Aapka paisa turant refund kar diya gaya hai — kripya dusra slot chunein.");
         }
@@ -359,8 +372,8 @@ public class BookingService {
                 .platformFee(platformFee)
                 .fee(totalFee)
                 .notes(apptNotes)
-                .paymentId(request.getRazorpayPaymentId())
-                .razorpayOrderId(request.getRazorpayOrderId())
+                .paymentId(paymentId)
+                .razorpayOrderId(orderId)
                 .tokenNumber(tokenNumber)
                 .build();
 
@@ -450,6 +463,38 @@ public class BookingService {
 
     // ─── Checkout success ke baad frontend jo 3 values bhejta hai unhe verify karo ───
     @Transactional
+    public void confirmFromWebhook(Long appointmentId, String paymentId) {
+        Appointment appointment = appointmentRepository.findById(appointmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
+        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) {
+            if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
+                // paisa kata par appointment cancelled hai: manual refund check karein
+                org.slf4j.LoggerFactory.getLogger(BookingService.class)
+                        .error("Payment {} captured for cancelled appointment {}", paymentId, appointmentId);
+            }
+            return;
+        }
+        appointment.setPaymentId(paymentId);
+        appointment.setStatus(AppointmentStatus.CONFIRMED);
+        appointmentRepository.save(appointment);
+        sendConfirmation(appointment);
+    }
+
+    private void sendConfirmation(Appointment appointment) {
+        int token = appointment.getTokenNumber() != null ? appointment.getTokenNumber() : 0;
+        double fee = appointment.getFee() != null ? appointment.getFee() : 0.0;
+        String doctorName = appointment.getDoctor().getUser().getName();
+        notificationService.sendBookingConfirmation(
+                appointment.getPatient().getId(), appointment.getPatient().getName(),
+                appointment.getPatient().getEmail(), doctorName,
+                appointment.getAppointmentDate(), appointment.getStartTime(), token, fee);
+        sms8Service.sendAppointmentConfirmationSms(
+                appointment.getPatient().getPhone(),
+                buildConfirmationSmsText(doctorName, appointment.getAppointmentDate(),
+                        appointment.getStartTime(), token, fee));
+    }
+
+    @Transactional
     public AppointmentResponse verifyRazorpayPayment(Long appointmentId, RazorpayVerifyRequest request) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
@@ -479,20 +524,7 @@ public class BookingService {
         appointmentRepository.save(appointment);
 
         // Payment confirm ho gaya — patient ko confirmation email bhejo (agar email di ho).
-        notificationService.sendBookingConfirmation(
-                appointment.getPatient().getId(), appointment.getPatient().getName(),
-                appointment.getPatient().getEmail(), appointment.getDoctor().getUser().getName(),
-                appointment.getAppointmentDate(), appointment.getStartTime(),
-                appointment.getTokenNumber() != null ? appointment.getTokenNumber() : 0,
-                appointment.getFee() != null ? appointment.getFee() : 0.0);
-
-        // Appointment CONFIRMED ho chuki hai (upar save ho chuka) — ab SMS bhejo.
-        sms8Service.sendAppointmentConfirmationSms(
-                appointment.getPatient().getPhone(),
-                buildConfirmationSmsText(appointment.getDoctor().getUser().getName(),
-                        appointment.getAppointmentDate(), appointment.getStartTime(),
-                        appointment.getTokenNumber() != null ? appointment.getTokenNumber() : 0,
-                        appointment.getFee() != null ? appointment.getFee() : 0.0));
+        sendConfirmation(appointment);
 
         return mapToAppointmentResponse(appointment);
     }
