@@ -112,6 +112,11 @@ public class BookingService {
         Doctor doctor = slot.getDoctor();
         User patient = findOrCreateGuestPatient(request.getPatientName(), request.getPatientPhone(), request.getPatientEmail());
 
+        if (appointmentRepository.countByPatientIdAndStatus(
+                patient.getId(), AppointmentStatus.PENDING_PAYMENT) >= 2) {
+            throw new BadRequestException("Pehle apni pending booking ka payment poora karein");
+        }
+
         int tokenNumber = (int) appointmentRepository.countByDoctorIdAndDate(doctor.getId(), slot.getDate()) + 1;
 
         Appointment appointment = Appointment.builder()
@@ -186,6 +191,7 @@ public class BookingService {
         // person, and we should never merge a new person into someone else's account
         // just because they happened to type the same (or a stranger's) email.
         return userRepository.findFirstByPhoneAndRoleOrderByIdDesc(phone, Role.PATIENT)
+                .filter(User::isGuest)
                 .map(existing -> {
                     // FIX: pehle yahan existing user waise hi return ho jaata tha — agar
                     // wahi phone number kisi purani booking mein "Sunny" naam se save hua

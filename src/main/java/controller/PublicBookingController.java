@@ -103,8 +103,7 @@ public class PublicBookingController {
     // ─── Doctor/reception counter ke liye QR image (PNG) — patient isse scan karke booking page kholega ───
     @GetMapping(value = "/doctors/{doctorId}/qrcode", produces = MediaType.IMAGE_PNG_VALUE)
     public ResponseEntity<byte[]> doctorQrImage(@PathVariable Long doctorId) {
-        Doctor doctor = doctorRepository.findById(doctorId)
-                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
+        Doctor doctor = findApprovedDoctor(doctorId);
 
         String link = publicBookingBaseUrl + "?doctorId=" + doctor.getId();
         byte[] png = qrCodeService.generateQrPng(link, 350);
@@ -118,8 +117,7 @@ public class PublicBookingController {
     // ─── Wahi link JSON me chahiye ho (apps/print ke liye) to ye use karein ───
     @GetMapping("/doctors/{doctorId}/qrcode/link")
     public ResponseEntity<ApiResponse<Map<String, String>>> doctorQrLink(@PathVariable Long doctorId) {
-        Doctor doctor = doctorRepository.findById(doctorId)
-                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
+        Doctor doctor = findApprovedDoctor(doctorId);
 
         String link = publicBookingBaseUrl + "?doctorId=" + doctor.getId();
         return ResponseEntity.ok(ApiResponse.success(Map.of(
@@ -127,5 +125,12 @@ public class PublicBookingController {
                 "bookingLink", link,
                 "qrImageUrl", "/api/public/doctors/" + doctorId + "/qrcode"
         )));
+    }
+
+    private Doctor findApprovedDoctor(Long doctorId) {
+        return doctorRepository.findById(doctorId)
+                .filter(d -> d.getUser().getRole() == enums.Role.DOCTOR
+                        && d.getUser().getApprovalStatus() == enums.ApprovalStatus.APPROVED)
+                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
     }
 }
