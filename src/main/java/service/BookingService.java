@@ -10,6 +10,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
 
@@ -59,13 +60,12 @@ public class BookingService {
     private final NotificationService notificationService;
     private final Sms8Service sms8Service;
 
+    @Transactional
     public AppointmentResponse bookAppointment(Long patientId, AppointmentRequest request) {
-        DoctorSlot slot = slotRepository.findById(request.getSlotId())
+        DoctorSlot slot = slotRepository.findByIdForUpdate(request.getSlotId())
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
 
-        if (slot.getIsBooked()) {
-            throw new BadRequestException("Slot already booked");
-        }
+        checkBookable(slot);
 
         Doctor doctor = slot.getDoctor();
         User patient = userRepository.findById(patientId)
@@ -100,19 +100,18 @@ public class BookingService {
     }
 
     // ─── QR scan se bina login guest booking ───
+    @Transactional
     public GuestBookingResponse bookGuestAppointment(GuestAppointmentRequest request) {
-        DoctorSlot slot = slotRepository.findById(request.getSlotId())
+        DoctorSlot slot = slotRepository.findByIdForUpdate(request.getSlotId())
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
 
-        if (Boolean.TRUE.equals(slot.getIsBooked())) {
-            throw new BadRequestException("Ye slot already book ho chuka hai, dusra slot chunein");
-        }
-        if (Boolean.FALSE.equals(slot.getIsAvailable())) {
-            throw new BadRequestException("Ye slot abhi available nahi hai");
-        }
+        checkBookable(slot);
+
 
         Doctor doctor = slot.getDoctor();
         User patient = findOrCreateGuestPatient(request.getPatientName(), request.getPatientPhone(), request.getPatientEmail());
+
+        int tokenNumber = (int) appointmentRepository.countByDoctorIdAndDate(doctor.getId(), slot.getDate()) + 1;
 
         Appointment appointment = Appointment.builder()
                 .patient(patient)
@@ -126,6 +125,7 @@ public class BookingService {
                 .platformFee(razorpayService.calculatePlatformFee(doctor.getConsultationFee()))
                 .fee(razorpayService.calculateTotalAmount(doctor.getConsultationFee()))
                 .notes(request.getNotes())
+                .tokenNumber(tokenNumber)
                 .build();
 
         appointmentRepository.save(appointment);
@@ -163,6 +163,21 @@ public class BookingService {
                 .patientsAheadInQueue(ahead)
                 .message("Live queue status")
                 .build();
+    }
+
+    private void checkBookable(DoctorSlot slot) {
+        if (Boolean.TRUE.equals(slot.getIsBooked())) {
+            throw new BadRequestException("Ye slot already book ho chuka hai, dusra slot chunein");
+        }
+        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
+        Doctor doctor = slot.getDoctor();
+        if (Boolean.FALSE.equals(slot.getIsAvailable())
+                || !Boolean.TRUE.equals(doctor.getAvailable())
+                || doctor.getUser().getApprovalStatus() != ApprovalStatus.APPROVED
+                || doctor.getUnavailableDates().contains(slot.getDate())
+                || LocalDateTime.of(slot.getDate(), slot.getStartTime()).isBefore(LocalDateTime.now(ist))) {
+            throw new BadRequestException("Ye slot abhi available nahi hai");
+        }
     }
 
     private User findOrCreateGuestPatient(String name, String phone, String email) {
@@ -235,12 +250,8 @@ public class BookingService {
         DoctorSlot slot = slotRepository.findById(request.getSlotId())
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
 
-        if (Boolean.TRUE.equals(slot.getIsBooked())) {
-            throw new BadRequestException("Ye slot already book ho chuka hai, dusra slot chunein");
-        }
-        if (Boolean.FALSE.equals(slot.getIsAvailable())) {
-            throw new BadRequestException("Ye slot abhi available nahi hai");
-        }
+        checkBookable(slot);
+
 
         Doctor doctor = slot.getDoctor();
         double fee = razorpayService.calculateTotalAmount(doctor.getConsultationFee());
@@ -287,6 +298,7 @@ public class BookingService {
     }
 
     // ─── Step 2: payment verified → create the Appointment now (atomic) ───
+    @Transactional
     public AppointmentResponse verifyGuestBookingAndCreate(dto.request.GuestVerifyRequest request) {
         boolean valid = razorpayService.verifyPaymentSignature(
                 request.getRazorpayOrderId(), request.getRazorpayPaymentId(), request.getRazorpaySignature());
@@ -307,8 +319,13 @@ public class BookingService {
         String patientEmail = notes.optString("patientEmail", request.getPatientEmail());
         String apptNotes = notes.optString("notes", request.getNotes());
 
-        DoctorSlot slot = slotRepository.findById(slotId)
+        DoctorSlot slot = slotRepository.findByIdForUpdate(slotId)
                 .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
+
+        var already = appointmentRepository.findByRazorpayOrderId(request.getRazorpayOrderId());
+        if (already.isPresent()) {
+            return mapToAppointmentResponse(already.get());
+        }
 
         if (Boolean.TRUE.equals(slot.getIsBooked())) {
             // Someone else grabbed this slot while this patient was paying. Refund them
@@ -432,6 +449,7 @@ public class BookingService {
     }
 
     // ─── Checkout success ke baad frontend jo 3 values bhejta hai unhe verify karo ───
+    @Transactional
     public AppointmentResponse verifyRazorpayPayment(Long appointmentId, RazorpayVerifyRequest request) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
@@ -446,6 +464,14 @@ public class BookingService {
 
         if (!valid) {
             throw new BadRequestException("Payment signature verify nahi hui — payment fraud ya fail ho sakta hai");
+        }
+
+        if (appointment.getStatus() == AppointmentStatus.CONFIRMED
+                && request.getRazorpayPaymentId().equals(appointment.getPaymentId())) {
+            return mapToAppointmentResponse(appointment);
+        }
+        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) {
+            throw new BadRequestException("Is appointment ko confirm nahi kar sakte. Payment kat gayi ho to support se contact karein");
         }
 
         appointment.setPaymentId(request.getRazorpayPaymentId());
@@ -504,6 +530,7 @@ public class BookingService {
                 .stream().map(this::mapToAppointmentResponse).collect(Collectors.toList());
     }
 
+    @Transactional
     public AppointmentResponse cancelAppointment(Long appointmentId, Long userId) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
@@ -519,6 +546,11 @@ public class BookingService {
             throw new exception.UnauthorizedException("You are not allowed to cancel this appointment");
         }
 
+        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT
+                && appointment.getStatus() != AppointmentStatus.CONFIRMED) {
+            throw new BadRequestException("Ye appointment cancel nahi ho sakti");
+        }
+
         appointment.setStatus(AppointmentStatus.CANCELLED);
         DoctorSlot slot = appointment.getSlot();
         slot.setIsBooked(false);
@@ -527,6 +559,7 @@ public class BookingService {
         return mapToAppointmentResponse(appointment);
     }
 
+    @Transactional
     public AppointmentResponse completeAppointment(Long appointmentId, Long userId) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
@@ -539,6 +572,10 @@ public class BookingService {
 
         if (!isDoctor && !isAdmin) {
             throw new exception.UnauthorizedException("Only the treating doctor or admin can mark an appointment as completed");
+        }
+
+        if (appointment.getStatus() != AppointmentStatus.CONFIRMED) {
+            throw new BadRequestException("Sirf confirmed appointment complete ho sakti hai");
         }
 
         appointment.setStatus(AppointmentStatus.COMPLETED);

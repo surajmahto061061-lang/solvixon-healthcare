@@ -32,6 +32,14 @@ public class SlotService {
         Doctor doctor = doctorRepository.findById(doctorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
 
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+        if (date.isBefore(today) || date.isAfter(today.plusDays(60))
+                || !Boolean.TRUE.equals(doctor.getAvailable())
+                || doctor.getUser().getApprovalStatus() != enums.ApprovalStatus.APPROVED
+                || doctor.getUnavailableDates().contains(date)) {
+            return new ArrayList<>();
+        }
+
         List<DoctorSlot> existing = slotRepository.findByDoctorIdAndDate(doctorId, date);
 
         if (existing.isEmpty()) {
@@ -44,6 +52,8 @@ public class SlotService {
     public List<SlotResponse> getFreeSlots(Long doctorId, LocalDate date) {
         return getAllSlots(doctorId, date).stream()
                 .filter(s -> !s.getIsBooked() && s.getIsAvailable())
+                .filter(s -> java.time.LocalDateTime.of(s.getDate(), s.getStartTime())
+                        .isAfter(java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))))
                 .collect(Collectors.toList());
     }
 
