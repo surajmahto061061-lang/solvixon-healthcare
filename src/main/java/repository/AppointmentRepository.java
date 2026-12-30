@@ -76,4 +76,7 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     // Find by date for doctor (for bydate filter)
     @Query("SELECT a FROM Appointment a WHERE a.doctor.id = :doctorId AND a.appointmentDate = :date ORDER BY a.startTime")
     List<Appointment> findByDoctorIdAndDateOrdered(@Param("doctorId") Long doctorId, @Param("date") java.time.LocalDate date);
+
+    @Query("SELECT a.id FROM Appointment a WHERE a.status = enums.AppointmentStatus.PENDING_PAYMENT AND a.createdAt < :cutoff")
+    List<Long> findUnpaidIds(@Param("cutoff") LocalDateTime cutoff);
 }

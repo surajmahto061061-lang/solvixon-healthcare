@@ -74,6 +74,11 @@ public class Appointment {
     // Shown at reception ("Token #4") — not set for PENDING_PAYMENT appointments.
     private Integer tokenNumber;
 
+    // true = payment time par nahi hua, system ne cancel kiya
+    private Boolean expired;
+
+    private String refundedPaymentId;
+
     @CreationTimestamp
     private LocalDateTime createdAt;
 

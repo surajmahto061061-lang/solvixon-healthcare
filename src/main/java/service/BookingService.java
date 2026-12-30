@@ -59,6 +59,7 @@ public class BookingService {
     private final RazorpayService razorpayService;
     private final NotificationService notificationService;
     private final Sms8Service sms8Service;
+    private final jakarta.persistence.EntityManager entityManager;
 
     @Transactional
     public AppointmentResponse bookAppointment(Long patientId, AppointmentRequest request) {
@@ -462,22 +463,79 @@ public class BookingService {
     }
 
     // ─── Checkout success ke baad frontend jo 3 values bhejta hai unhe verify karo ───
-    @Transactional
+    @Transactional(noRollbackFor = BadRequestException.class)
     public void confirmFromWebhook(Long appointmentId, String paymentId) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
-        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) {
-            if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
-                // paisa kata par appointment cancelled hai: manual refund check karein
-                org.slf4j.LoggerFactory.getLogger(BookingService.class)
-                        .error("Payment {} captured for cancelled appointment {}", paymentId, appointmentId);
-            }
-            return;
+        settlePayment(appointment, paymentId);
+    }
+
+    // Verify aur webhook dono yahi se confirm karte hain
+    private void settlePayment(Appointment appointment, String paymentId) {
+        entityManager.refresh(appointment, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+
+        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT
+                && paymentId.equals(appointment.getPaymentId())) {
+            return; // ye payment pehle hi lag chuka hai
         }
+
+        if (appointment.getStatus() == AppointmentStatus.CANCELLED
+                && Boolean.TRUE.equals(appointment.getExpired())) {
+            reviveOrRefund(appointment, paymentId);
+        } else if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) {
+            org.slf4j.LoggerFactory.getLogger(BookingService.class)
+                    .error("Payment {} ka manual refund check karein, appointment {}", paymentId, appointment.getId());
+            throw new BadRequestException("Is appointment ko confirm nahi kar sakte. Support se contact karein");
+        }
+
         appointment.setPaymentId(paymentId);
         appointment.setStatus(AppointmentStatus.CONFIRMED);
+        appointment.setExpired(false);
         appointmentRepository.save(appointment);
         sendConfirmation(appointment);
+    }
+
+    // Late payment: slot khali hai to wapas do, warna refund
+    private void reviveOrRefund(Appointment appointment, String paymentId) {
+        String refundMessage = "Payment late hua aur slot ab available nahi hai. Paisa refund kar diya gaya hai";
+        if (paymentId.equals(appointment.getRefundedPaymentId())) {
+            throw new BadRequestException(refundMessage);
+        }
+
+        DoctorSlot slot = appointment.getSlot();
+        entityManager.refresh(slot, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        boolean upcoming = LocalDateTime.of(slot.getDate(), slot.getStartTime())
+                .isAfter(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")));
+
+        if (!Boolean.TRUE.equals(slot.getIsBooked()) && upcoming) {
+            slot.setIsBooked(true);
+            slotRepository.save(slot);
+            return;
+        }
+
+        long amountInPaise = razorpayService.fetchOrder(appointment.getRazorpayOrderId()).getLong("amount");
+        razorpayService.refundPayment(paymentId, amountInPaise);
+        appointment.setRefundedPaymentId(paymentId);
+        appointmentRepository.save(appointment);
+        throw new BadRequestException(refundMessage);
+    }
+
+    @Transactional
+    public void expireUnpaidAppointments(int minutes) {
+        LocalDateTime cutoff = LocalDateTime.now().minusMinutes(minutes);
+        for (Long id : appointmentRepository.findUnpaidIds(cutoff)) {
+            Appointment appointment = appointmentRepository.findById(id).orElse(null);
+            if (appointment == null) continue;
+            entityManager.refresh(appointment, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+            if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) continue;
+
+            appointment.setStatus(AppointmentStatus.CANCELLED);
+            appointment.setExpired(true);
+            DoctorSlot slot = appointment.getSlot();
+            slot.setIsBooked(false);
+            slotRepository.save(slot);
+            appointmentRepository.save(appointment);
+        }
     }
 
     private void sendConfirmation(Appointment appointment) {
@@ -494,7 +552,7 @@ public class BookingService {
                         appointment.getStartTime(), token, fee));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BadRequestException.class)
     public AppointmentResponse verifyRazorpayPayment(Long appointmentId, RazorpayVerifyRequest request) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found"));
@@ -511,20 +569,7 @@ public class BookingService {
             throw new BadRequestException("Payment signature verify nahi hui — payment fraud ya fail ho sakta hai");
         }
 
-        if (appointment.getStatus() == AppointmentStatus.CONFIRMED
-                && request.getRazorpayPaymentId().equals(appointment.getPaymentId())) {
-            return mapToAppointmentResponse(appointment);
-        }
-        if (appointment.getStatus() != AppointmentStatus.PENDING_PAYMENT) {
-            throw new BadRequestException("Is appointment ko confirm nahi kar sakte. Payment kat gayi ho to support se contact karein");
-        }
-
-        appointment.setPaymentId(request.getRazorpayPaymentId());
-        appointment.setStatus(AppointmentStatus.CONFIRMED);
-        appointmentRepository.save(appointment);
-
-        // Payment confirm ho gaya — patient ko confirmation email bhejo (agar email di ho).
-        sendConfirmation(appointment);
+        settlePayment(appointment, request.getRazorpayPaymentId());
 
         return mapToAppointmentResponse(appointment);
     }
