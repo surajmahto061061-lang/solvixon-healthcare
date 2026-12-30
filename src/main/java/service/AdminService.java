@@ -11,6 +11,7 @@ import dto.response.UserProfileResponse;
 import entity.User;
 import enums.ApprovalStatus;
 import enums.Role;
+import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import repository.DoctorRepository;
@@ -38,13 +39,27 @@ public class AdminService {
     public void approveDoctor(Long userId, ApprovalRequest request) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
-        user.setApprovalStatus(ApprovalStatus.valueOf(request.getStatus().toUpperCase()));
+
+        if (user.getRole() != Role.DOCTOR) {
+            throw new BadRequestException("User is not a doctor");
+        }
+
+        ApprovalStatus status;
+        try {
+            status = ApprovalStatus.valueOf(request.getStatus().trim().toUpperCase());
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new BadRequestException("Invalid status");
+        }
+
+        user.setApprovalStatus(status);
         userRepository.save(user);
 
-        // Also update doctor profile if exists
-        doctorRepository.findByUserId(userId).ifPresent(doctor -> {
-            doctorRepository.save(doctor);
-        });
+        if (status != ApprovalStatus.APPROVED) {
+            doctorRepository.findByUserId(userId).ifPresent(doctor -> {
+                doctor.setAvailable(false);
+                doctorRepository.save(doctor);
+            });
+        }
     }
 
     public List<UserProfileResponse> getAmbulanceDrivers() {
