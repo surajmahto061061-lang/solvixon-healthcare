@@ -1,6 +1,7 @@
 package service;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -17,7 +18,9 @@ import dto.response.DoctorResponse;
 import dto.response.DoctorSearchResponse;
 import entity.Doctor;
 import entity.User;
+import enums.ApprovalStatus;
 import enums.KycStatus;
+import enums.Role;
 import exception.BadRequestException;
 import exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +42,10 @@ public class DoctorService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
+        if (user.getRole() != Role.DOCTOR) {
+            throw new BadRequestException("Only doctors can create a doctor profile");
+        }
+
         Doctor doctor = Doctor.builder()
                 .user(user)
                 .specialization(request.getSpecialization())
@@ -59,11 +66,13 @@ public class DoctorService {
         Doctor doctor = doctorRepository.findByUserId(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile not found"));
 
-        doctor.setSpecialization(request.getSpecialization());
-        doctor.setQualification(request.getQualification());
-        doctor.setExperienceYears(request.getExperienceYears());
-        doctor.setBio(request.getBio());
-        doctor.setConsultationFee(request.getConsultationFee());
+        if (request.getSpecialization() != null && !request.getSpecialization().isBlank()) {
+            doctor.setSpecialization(request.getSpecialization());
+        }
+        if (request.getQualification() != null) doctor.setQualification(request.getQualification());
+        if (request.getExperienceYears() != null) doctor.setExperienceYears(request.getExperienceYears());
+        if (request.getBio() != null) doctor.setBio(request.getBio());
+        if (request.getConsultationFee() != null) doctor.setConsultationFee(request.getConsultationFee());
 
         doctorRepository.save(doctor);
         return mapToResponse(doctor);
@@ -76,13 +85,19 @@ public class DoctorService {
     }
 
     public DoctorResponse getDoctorById(Long id) {
-        Doctor doctor = doctorRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
-        return mapToResponse(doctor);
+        DoctorResponse response = mapToResponse(findPublicDoctor(id));
+        response.setEmail(null);
+        response.setPhone(null);
+        return response;
     }
 
-    // Convenience overload — koi bhi caller jo pagination params nahi dena
-    // chahta, default page 0, size 20 mil jaata hai.
+    private Doctor findPublicDoctor(Long id) {
+        return doctorRepository.findById(id)
+                .filter(d -> d.getUser().getRole() == Role.DOCTOR
+                        && d.getUser().getApprovalStatus() == ApprovalStatus.APPROVED)
+                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
+    }
+
     public Page<DoctorSearchResponse> searchDoctors(String specialization, String q,
                                                       Boolean available, String sortBy,
                                                       Double lat, Double lng) {
@@ -94,31 +109,27 @@ public class DoctorService {
                                                       Boolean available, String sortBy,
                                                       Double lat, Double lng,
                                                       int page, int size) {
-        Pageable pageable = PageRequest.of(page, size);
-        Page<Doctor> doctorPage = doctorRepository.findApprovedDoctors(specialization, available, q, pageable);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
+        boolean byDistance = lat != null && lng != null
+                && (sortBy == null || "distance".equalsIgnoreCase(sortBy));
 
-        Page<DoctorSearchResponse> results = doctorPage.map(d -> mapToSearchResponse(d, lat, lng));
-
-        // Note: distance-sort ab sirf current page ke andar hi accurate hai, kyunki
-        // saara data ab DB-level pe hi paginate ho raha hai — poore dataset ko memory
-        // mein laake globally sort nahi karte (wahi purana N+1/no-pagination problem
-        // wapas aa jaata). Agar globally "sabse nearest pehle across all pages"
-        // chahiye, DB-level lat/lng calculation (jaise PostGIS) alag se chahiye hoga.
-        if (lat != null && lng != null
-                && ("distance".equalsIgnoreCase(sortBy) || sortBy == null)) {
-            List<DoctorSearchResponse> sorted = new ArrayList<>(results.getContent());
-            sorted.sort((a, b) -> {
-                if (a.getDistanceKm() == null) return 1;
-                if (b.getDistanceKm() == null) return -1;
-                return Double.compare(a.getDistanceKm(), b.getDistanceKm());
-            });
-            return new PageImpl<>(sorted, pageable, results.getTotalElements());
+        if (!byDistance) {
+            return doctorRepository.findApprovedDoctors(specialization, available, q, pageable)
+                    .map(d -> mapToSearchResponse(d, lat, lng));
         }
 
-        return results;
+        List<DoctorSearchResponse> all = new ArrayList<>(doctorRepository
+                .findApprovedDoctors(specialization, available, q, Pageable.unpaged())
+                .map(d -> mapToSearchResponse(d, lat, lng))
+                .getContent());
+        all.sort(Comparator.comparing(DoctorSearchResponse::getDistanceKm,
+                Comparator.nullsLast(Comparator.naturalOrder())));
+
+        int from = (int) Math.min(pageable.getOffset(), all.size());
+        int to = Math.min(from + pageable.getPageSize(), all.size());
+        return new PageImpl<>(all.subList(from, to), pageable, all.size());
     }
 
-    // ─── Haversine formula — do lat/lng points ke beech ki distance (km) ───
     private double haversineKm(double lat1, double lng1, double lat2, double lng2) {
         final double R = 6371.0; // Earth radius in km
         double dLat = Math.toRadians(lat2 - lat1);
@@ -146,6 +157,9 @@ public class DoctorService {
         // ho (Razorpay Route se payment split ke liye chahiye). Unavailable karne
         // (newValue=false) par koi restriction nahi — wo hamesha allowed hai.
         if (newValue) {
+            if (doctor.getUser().getApprovalStatus() != ApprovalStatus.APPROVED) {
+                throw new BadRequestException("Admin approval pending hai");
+            }
             KycStatus kycStatus = doctor.getBankDetails() != null ? doctor.getBankDetails().getKycStatus() : null;
             if (kycStatus != KycStatus.ACTIVATED) {
                 throw new BadRequestException(
@@ -161,10 +175,16 @@ public class DoctorService {
         }
     }
 
+    @Transactional
     public void addUnavailableDate(Long userId, LocalDate date) {
+        if (date.isBefore(LocalDate.now())) {
+            throw new BadRequestException("Past date is not allowed");
+        }
         Doctor doctor = doctorRepository.findByUserId(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile not found"));
-        doctor.getUnavailableDates().add(date);
+        if (!doctor.getUnavailableDates().contains(date)) {
+            doctor.getUnavailableDates().add(date);
+        }
         doctorRepository.save(doctor);
     }
 
@@ -241,8 +261,7 @@ public class DoctorService {
     }
 
     public dto.response.DoctorLocationResponse getDoctorLocation(Long doctorId) {
-        Doctor doctor = doctorRepository.findById(doctorId)
-                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found"));
+        Doctor doctor = findPublicDoctor(doctorId);
         return dto.response.DoctorLocationResponse.builder()
                 .doctorId(doctor.getId())
                 .latitude(doctor.getLatitude())

@@ -21,6 +21,7 @@ public interface DoctorRepository extends JpaRepository<Doctor, Long> {
     @Query("""
         SELECT d FROM Doctor d JOIN FETCH d.user u
         WHERE u.approvalStatus = enums.ApprovalStatus.APPROVED
+          AND u.role = enums.Role.DOCTOR
           AND (:specialization IS NULL OR LOWER(d.specialization) = LOWER(CAST(:specialization AS string)))
           AND (:available IS NULL OR d.available = :available)
           AND (:q IS NULL OR LOWER(u.name) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%'))
@@ -32,7 +33,7 @@ public interface DoctorRepository extends JpaRepository<Doctor, Long> {
                                       Pageable pageable);
 
 
-    @Query("SELECT DISTINCT d.specialization FROM Doctor d WHERE d.specialization IS NOT NULL")
+    @Query("SELECT DISTINCT d.specialization FROM Doctor d WHERE d.specialization IS NOT NULL AND d.user.role = enums.Role.DOCTOR AND d.user.approvalStatus = enums.ApprovalStatus.APPROVED")
     List<String> findAllSpecializations();
 
     List<Doctor> findByAvailable(Boolean available);
